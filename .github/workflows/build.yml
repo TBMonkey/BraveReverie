@@ -1,35 +1,45 @@
 # Build the app on demand, against the SAME engine commit that ships.
 #
-# Three decisions are deliberate and worth the reader's time:
+# Four decisions are deliberate and worth the reader's time:
 #
 # 0. Manual only (`workflow_dispatch`), not on push or pull request: a snapshot push is a release,
 #    not a request for a build. Run it from the Actions tab, or:
-#      gh workflow run build.yml -R TBMonkey/BraveReverie
+#      gh workflow run build.yml -R TBMonkey/BraveReverie -f platform=windows
 #    Add a push or tag trigger only when the build cost is understood.
 #
-# 1. `ubuntu-24.04`, not `ubuntu-latest`. `ubuntu-latest` became 26.04 on 2026-11-19 — three weeks before this file
-#    was written — and the engine has never been built there. A moving label that changed last month is not a pin.
-#    Bump it deliberately, after a build+run on the new image.
+# 1. `ubuntu-24.04` and `windows-2025`, not the moving `-latest` labels. `ubuntu-latest` became 26.04 on
+#    2026-11-19 -- three weeks before this file was written -- and the engine has never been built there.
+#    A moving label that changed last month is not a pin. Bump either deliberately, after a build+run.
 #
-# 2. The engine is cloned from its PUBLIC fork at `pin/current`, which is the product pin's ref. The pin is a stack
-#    of our own PR commits, so upstream stock Axmol is not what this app is built against and would not prove
-#    anything. If that ref ever goes away, this job fails loudly rather than silently building something else.
+# 2. The engine is cloned from its PUBLIC fork at `pin/current`, which is the product pin's ref. The pin is a
+#    stack of our own PR commits, so upstream stock Axmol is not what this app is built against and would not
+#    prove anything. If that ref ever goes away, the job fails loudly rather than silently building something else.
 #
-# What this job does NOT do: run the app. Every probe mode needs content the repository does not carry (the game's
-# own assets, which are not redistributable), so a content gate belongs where the data is. What this proves is the
-# claim a fresh clone can be held to: it compiles, and the runner can create an OpenGL context.
+# 3. The Windows job builds the .exe; the app's video probe is OFF on win32 by default, so it needs neither
+#    FFmpeg nor OpenAL there. The Linux job additionally proves an OpenGL context under Xvfb/llvmpipe.
+#
+# What these jobs do NOT do: run the app or package content. Every probe mode needs content the repository does
+# not carry, so a content gate belongs where the data is. What they prove is the claim a fresh clone can be held
+# to: it compiles on the host, and on Linux the runner can create an OpenGL context.
 
 name: build
 
 on:
   workflow_dispatch:
+    inputs:
+      platform:
+        description: "Which build(s) to run"
+        type: choice
+        options: [both, linux, windows]
+        default: both
 
 jobs:
   linux:
     name: linux x64
+    if: ${{ inputs.platform == 'both' || inputs.platform == 'linux' }}
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Engine (the pinned fork, public)
         run: |
@@ -70,8 +80,43 @@ jobs:
           grep -q llvmpipe "$RUNNER_TEMP/gl.txt"
 
       - name: Keep the binary
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: BraveReverie-linux-x64
           path: build/bin/**/BraveReverie
+          if-no-files-found: error
+
+  windows:
+    name: windows x64
+    if: ${{ inputs.platform == 'both' || inputs.platform == 'windows' }}
+    runs-on: windows-2025
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Engine (the pinned fork, public)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $engine = Join-Path $env:RUNNER_TEMP "engine"
+          "AX_ROOT=$engine" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          git clone --quiet --branch pin/current https://github.com/TBMonkey/axmol.git $engine
+          git -C $engine log --oneline -1
+
+      - name: Engine dependencies
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          "y" | pwsh -File "$env:AX_ROOT/setup.ps1"
+
+      - name: Configure + build
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          & "$env:AX_ROOT/tools/cmdline/axmol.ps1" build
+
+      - name: Keep the binary
+        uses: actions/upload-artifact@v7
+        with:
+          name: BraveReverie-windows-x64
+          path: build/bin/**
           if-no-files-found: error
