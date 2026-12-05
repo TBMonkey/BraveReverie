@@ -43,6 +43,15 @@ jobs:
           # `setup.ps1` is the engine's own dependency installer; it prompts, so the answer is piped in.
           echo y | pwsh "$AX_ROOT/setup.ps1"
 
+      - name: App Linux dependencies
+        run: |
+          set -euo pipefail
+          # The app's AX_ENABLE_VIDEO_PROBE default is ON on Linux (CMakeLists.txt:110,199), and it
+          # requires the five FFmpeg modules plus OpenAL. The engine's setup.ps1 does not install them.
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq libavformat-dev libavcodec-dev libavutil-dev \
+            libswscale-dev libswresample-dev libopenal-dev
+
       - name: Configure + build
         run: |
           set -euo pipefail
