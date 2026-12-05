@@ -18,11 +18,9 @@ name: build
 
 on:
   push:
+    branches: [main]
   pull_request:
   workflow_dispatch:
-
-env:
-  AX_ROOT: ${{ runner.temp }}/engine
 
 jobs:
   linux:
@@ -34,8 +32,10 @@ jobs:
       - name: Engine (the pinned fork, public)
         run: |
           set -euo pipefail
-          git clone --quiet --branch pin/current https://github.com/TBMonkey/axmol.git "$AX_ROOT"
-          git -C "$AX_ROOT" log --oneline -1
+          # `runner.temp` is not available at workflow-level env; set AX_ROOT for later steps here.
+          echo "AX_ROOT=$RUNNER_TEMP/engine" >> "$GITHUB_ENV"
+          git clone --quiet --branch pin/current https://github.com/TBMonkey/axmol.git "$RUNNER_TEMP/engine"
+          git -C "$RUNNER_TEMP/engine" log --oneline -1
 
       - name: Engine dependencies
         run: |
