@@ -1,6 +1,11 @@
-# Build the app on every push, against the SAME engine commit that ships.
+# Build the app on demand, against the SAME engine commit that ships.
 #
-# Two decisions are deliberate and worth the reader's time:
+# Three decisions are deliberate and worth the reader's time:
+#
+# 0. Manual only (`workflow_dispatch`), not on push or pull request: a snapshot push is a release,
+#    not a request for a build. Run it from the Actions tab, or:
+#      gh workflow run build.yml -R TBMonkey/BraveReverie
+#    Add a push or tag trigger only when the build cost is understood.
 #
 # 1. `ubuntu-24.04`, not `ubuntu-latest`. `ubuntu-latest` became 26.04 on 2026-11-19 — three weeks before this file
 #    was written — and the engine has never been built there. A moving label that changed last month is not a pin.
@@ -17,9 +22,6 @@
 name: build
 
 on:
-  push:
-    branches: [main]
-  pull_request:
   workflow_dispatch:
 
 jobs:
