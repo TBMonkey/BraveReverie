@@ -1,0 +1,66 @@
+# Build the app on every push, against the SAME engine commit that ships.
+#
+# Two decisions are deliberate and worth the reader's time:
+#
+# 1. `ubuntu-24.04`, not `ubuntu-latest`. `ubuntu-latest` became 26.04 on 2026-11-19 — three weeks before this file
+#    was written — and the engine has never been built there. A moving label that changed last month is not a pin.
+#    Bump it deliberately, after a build+run on the new image.
+#
+# 2. The engine is cloned from its PUBLIC fork at `pin/current`, which is the product pin's ref. The pin is a stack
+#    of our own PR commits, so upstream stock Axmol is not what this app is built against and would not prove
+#    anything. If that ref ever goes away, this job fails loudly rather than silently building something else.
+#
+# What this job does NOT do: run the app. Every probe mode needs content the repository does not carry (the game's
+# own assets, which are not redistributable), so a content gate belongs where the data is. What this proves is the
+# claim a fresh clone can be held to: it compiles, and the runner can create an OpenGL context.
+
+name: build
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+env:
+  AX_ROOT: ${{ runner.temp }}/engine
+
+jobs:
+  linux:
+    name: linux x64
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Engine (the pinned fork, public)
+        run: |
+          set -euo pipefail
+          git clone --quiet --branch pin/current https://github.com/TBMonkey/axmol.git "$AX_ROOT"
+          git -C "$AX_ROOT" log --oneline -1
+
+      - name: Engine dependencies
+        run: |
+          set -euo pipefail
+          # `setup.ps1` is the engine's own dependency installer; it prompts, so the answer is piped in.
+          echo y | pwsh "$AX_ROOT/setup.ps1"
+
+      - name: Configure + build
+        run: |
+          set -euo pipefail
+          "$AX_ROOT/tools/cmdline/axmol" build
+
+      - name: The runner can create an OpenGL context
+        run: |
+          set -euo pipefail
+          # Proving the context BEFORE anything renders: a missing DRI driver otherwise reads as a content or
+          # shader failure. `mesa-utils` is not preinstalled and `libgl1-mesa-dri` is not guaranteed in the image.
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq mesa-utils libgl1-mesa-dri xvfb xauth
+          xvfb-run -a glxinfo -B | tee "$RUNNER_TEMP/gl.txt"
+          grep -q llvmpipe "$RUNNER_TEMP/gl.txt"
+
+      - name: Keep the binary
+        uses: actions/upload-artifact@v4
+        with:
+          name: BraveReverie-linux-x64
+          path: build/bin/**/BraveReverie
+          if-no-files-found: error

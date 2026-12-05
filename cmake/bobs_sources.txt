@@ -1,0 +1,14 @@
+# BOBS -- the engine target's membership. ONE list, read by two readers: CMakeLists.txt builds
+# `add_library(bobs STATIC ...)` from it, and tools/bobs_boundary.py enforces the include rule against it.
+# One home for the fact "this file is engine, not game", so the two can never disagree.
+#
+# ASCII ONLY, and no semicolons. `file(STRINGS)` splits an item on a semicolon and -- measured 2026-11-29 --
+# on a U+2014 em dash, so either one inside a comment silently manufactures fake source files. Both were
+# found by the first configure: "Cannot find source file: <half a comment line>".
+#
+# Paths are relative to the app directory. A file belongs here when it is mechanism (compilable with no
+# Axmol header and no game table), and it is listed only when that is TRUE today, never when it is planned:
+# an aspirational entry here is a red row, which is the point.
+Source/res/ResourceProvider.cpp
+Source/core/Log.cpp
+Source/app/AppPaths.cpp

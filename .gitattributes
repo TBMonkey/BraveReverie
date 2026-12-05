@@ -1,0 +1,23 @@
+# Line endings are normalised in the repository and checked out per platform, so a Windows user does not
+# see a diff on every file and a batch file stays CRLF.
+* text=auto eol=lf
+
+*.bat           text eol=crlf
+*.cmd           text eol=crlf
+*.sln           text eol=crlf
+*.vcxproj       text eol=crlf
+*.vcxproj.filters text eol=crlf
+
+*.sh            text eol=lf
+*.ps1           text eol=crlf
+
+# Binary by nature: never diffed, never normalised.
+*.png  binary
+*.jpg  binary
+*.ogg  binary
+*.ttf  binary
+*.otf  binary
+*.icns binary
+*.bin  binary
+*.a    binary
+*.so   binary
