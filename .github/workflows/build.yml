@@ -1,11 +1,12 @@
-# Build the app on demand, against the SAME engine commit that ships.
+# Build the app on demand, and build + release the packages on a v* tag.
 #
-# Four decisions are deliberate and worth the reader's time:
+# Five decisions are deliberate and worth the reader's time:
 #
-# 0. Manual only (`workflow_dispatch`), not on push or pull request: a snapshot push is a release,
-#    not a request for a build. Run it from the Actions tab, or:
+# 0. Manual only (`workflow_dispatch`), except a `v*` tag. A snapshot push is a release of the source, not a
+#    request for a build; a `v*` tag is the explicit release dictation. Run a manual build from the Actions
+#    tab, or:
 #      gh workflow run build.yml -R TBMonkey/BraveReverie -f platform=windows
-#    Add a push or tag trigger only when the build cost is understood.
+#    The `snapshot-*` tags never trigger this file.
 #
 # 1. `ubuntu-24.04` and `windows-2025`, not the moving `-latest` labels. `ubuntu-latest` became 26.04 on
 #    2026-11-19 -- three weeks before this file was written -- and the engine has never been built there.
@@ -15,12 +16,18 @@
 #    stack of our own PR commits, so upstream stock Axmol is not what this app is built against and would not
 #    prove anything. If that ref ever goes away, the job fails loudly rather than silently building something else.
 #
-# 3. The Windows job builds the .exe; the app's video probe is OFF on win32 by default, so it needs neither
-#    FFmpeg nor OpenAL there. The Linux job additionally proves an OpenGL context under Xvfb/llvmpipe.
+# 3. The package is RELEASE and app-only: the game data is the user's own extraction, so the zip carries an
+#    empty `packs/` with a README and `docs/registry.tsv`, never the packs. The Linux build turns the video
+#    probe OFF, which drops the FFmpeg dependency (the probe is the only user; the video openings stay a stub).
+#    The Windows build defaults the probe OFF already.
 #
-# What these jobs do NOT do: run the app or package content. Every probe mode needs content the repository does
-# not carry, so a content gate belongs where the data is. What they prove is the claim a fresh clone can be held
-# to: it compiles on the host, and on Linux the runner can create an OpenGL context.
+# 4. `v*` is the only automatic trigger: it builds both packages and creates the GitHub Release. `snapshot-*`
+#    tags and branch pushes do not build. The release uses the `gh` CLI, not a third-party release action.
+#
+# What these jobs do NOT do: run the app or stage game content. Every probe mode needs content the repository
+# does not carry, so a content gate belongs where the data is. What they prove is the claim a fresh clone can
+# be held to: it compiles on the host, the Linux runner can create an OpenGL context, and the package starts
+# as an empty shell until the user points it at their packs.
 
 name: build
 
@@ -32,11 +39,13 @@ on:
         type: choice
         options: [both, linux, windows]
         default: both
+  push:
+    tags: ['v*']
 
 jobs:
   linux:
     name: linux x64
-    if: ${{ inputs.platform == 'both' || inputs.platform == 'linux' }}
+    if: ${{ github.event_name == 'push' || inputs.platform == 'both' || inputs.platform == 'linux' }}
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
@@ -55,19 +64,18 @@ jobs:
           # `setup.ps1` is the engine's own dependency installer; it prompts, so the answer is piped in.
           echo y | pwsh "$AX_ROOT/setup.ps1"
 
-      - name: App Linux dependencies
+      - name: App Linux dependencies (OpenAL; the release video probe is OFF)
         run: |
           set -euo pipefail
-          # The app's AX_ENABLE_VIDEO_PROBE default is ON on Linux (CMakeLists.txt:110,199), and it
-          # requires the five FFmpeg modules plus OpenAL. The engine's setup.ps1 does not install them.
+          # The engine's audio needs OpenAL. FFmpeg is only the video probe, and the release build turns
+          # that OFF, so the five libav modules are deliberately not installed.
           sudo apt-get update -qq
-          sudo apt-get install -y -qq libavformat-dev libavcodec-dev libavutil-dev \
-            libswscale-dev libswresample-dev libopenal-dev
+          sudo apt-get install -y -qq libopenal-dev
 
-      - name: Configure + build
+      - name: Configure + build (Release, video probe OFF)
         run: |
           set -euo pipefail
-          "$AX_ROOT/tools/cmdline/axmol" build
+          "$AX_ROOT/tools/cmdline/axmol" build -xc "-DCMAKE_BUILD_TYPE=Release -DAX_ENABLE_VIDEO_PROBE=OFF"
 
       - name: The runner can create an OpenGL context
         run: |
@@ -79,16 +87,41 @@ jobs:
           xvfb-run -a glxinfo -B | tee "$RUNNER_TEMP/gl.txt"
           grep -q llvmpipe "$RUNNER_TEMP/gl.txt"
 
-      - name: Keep the binary
+      - name: Package (app + docs, no packs)
+        run: |
+          set -euo pipefail
+          dst="dist/BraveReverie-linux-x64"
+          rm -rf "$dst"
+          mkdir -p "$dst/docs" "$dst/packs"
+          # `build/bin/BraveReverie/Content` is a SYMLINK to the source tree; -L makes the package self-contained.
+          cp -rL build/bin/BraveReverie/. "$dst/"
+          strip "$dst/BraveReverie"
+          cp docs/registry.tsv "$dst/docs/"
+          cp README.md LICENSE CREDITS.md CONTRIBUTING.md "$dst/"
+          cat > "$dst/run.sh" <<'SH'
+          #!/usr/bin/env bash
+          set -euo pipefail
+          cd "$(dirname "$0")"
+          exec ./BraveReverie "$@"
+          SH
+          chmod +x "$dst/run.sh"
+          cat > "$dst/packs/README.txt" <<'TXT'
+          This directory is empty on purpose: this package ships no game data.
+          Extract the packs from your own copy of the game (README.md -> Data) and put them here,
+          or point PROBE_PACKS at their location. docs/registry.tsv lists a complete set.
+          TXT
+          (cd dist && zip -qr BraveReverie-linux-x64.zip BraveReverie-linux-x64)
+
+      - name: Keep the package
         uses: actions/upload-artifact@v7
         with:
-          name: BraveReverie-linux-x64
-          path: build/bin/**/BraveReverie
+          name: BraveReverie-linux-x64-package
+          path: dist/BraveReverie-linux-x64.zip
           if-no-files-found: error
 
   windows:
     name: windows x64
-    if: ${{ inputs.platform == 'both' || inputs.platform == 'windows' }}
+    if: ${{ github.event_name == 'push' || inputs.platform == 'both' || inputs.platform == 'windows' }}
     runs-on: windows-2025
     steps:
       - uses: actions/checkout@v7
@@ -108,15 +141,75 @@ jobs:
           $ErrorActionPreference = "Stop"
           "y" | pwsh -File "$env:AX_ROOT/setup.ps1"
 
-      - name: Configure + build
+      - name: Configure + build (Release)
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
-          & "$env:AX_ROOT/tools/cmdline/axmol.ps1" build
+          & "$env:AX_ROOT/tools/cmdline/axmol.ps1" build -xb "--config Release"
 
-      - name: Keep the binary
+      - name: Package (app + docs, no packs)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $exe = Get-ChildItem -Path build/bin -Recurse -Filter BraveReverie.exe | Select-Object -First 1
+          if (-not $exe) { throw "no BraveReverie.exe under build/bin" }
+          $runtime = $exe.Directory.FullName
+          $dst = "dist/BraveReverie-windows-x64"
+          Remove-Item -Recurse -Force $dst -ErrorAction SilentlyContinue
+          New-Item -ItemType Directory -Force -Path "$dst/docs", "$dst/packs" | Out-Null
+          Copy-Item -Recurse -Force "$runtime/*" $dst
+          # The build's Content is a junction; replace it with the source tree, which is what the package needs.
+          Remove-Item -Recurse -Force "$dst/Content" -ErrorAction SilentlyContinue
+          Copy-Item -Recurse -Force "Content" "$dst/Content"
+          Remove-Item -Force "$dst/*.pdb" -ErrorAction SilentlyContinue
+          Copy-Item "docs/registry.tsv" "$dst/docs/"
+          Copy-Item README.md, LICENSE, CREDITS.md, CONTRIBUTING.md $dst
+          # The VC++ 2015-2022 runtime, when the image carries it.
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          if (Test-Path $vswhere) {
+            $vs = & $vswhere -latest -property installationPath
+            $crt = Get-ChildItem "$vs\VC\Redist\MSVC\*\x64\Microsoft.VC143.CRT" -Directory -ErrorAction SilentlyContinue |
+              Sort-Object Name -Descending | Select-Object -First 1
+            if ($crt) { Copy-Item "$($crt.FullName)\*" $dst }
+          }
+          @'
+          @echo off
+          cd /d "%~dp0"
+          BraveReverie.exe %*
+          '@ | Set-Content -Encoding ASCII "$dst/run.bat"
+          @'
+          This directory is empty on purpose: this package ships no game data.
+          Extract the packs from your own copy of the game (README.md -> Data) and put them here,
+          or point PROBE_PACKS at their location. docs/registry.tsv lists a complete set.
+          '@ | Set-Content -Encoding ASCII "$dst/packs/README.txt"
+          Compress-Archive -Path "$dst/*" -DestinationPath "dist/BraveReverie-windows-x64.zip" -Force
+
+      - name: Keep the package
         uses: actions/upload-artifact@v7
         with:
-          name: BraveReverie-windows-x64
-          path: build/bin/**
+          name: BraveReverie-windows-x64-package
+          path: dist/BraveReverie-windows-x64.zip
           if-no-files-found: error
+
+  release:
+    name: release
+    needs: [linux, windows]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: BraveReverie-*-package
+          merge-multiple: true
+          path: dist
+
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" dist/*.zip \
+            --title "$GITHUB_REF_NAME" \
+            --notes "Source-only binaries. This release ships no game data: extract the packs from your own copy of the game and point the app at them (README.md -> Data, and docs/registry.tsv)."

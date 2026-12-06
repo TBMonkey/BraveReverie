@@ -51,12 +51,13 @@ native desktop program instead of the shipped Android build.
 | Language | **C++23**, the engine's own floor rather than a preference |
 | Build | CMake ≥ 3.22, a C++23 compiler (GCC 13+, Clang 16+, MSVC 19.39+), Python 3 |
 | CLI | PowerShell 7, because the `axmol` wrapper is bash and shells out to `pwsh` |
-| Linux extras | FFmpeg 7 development packages and OpenAL (the video probe), plus Axmol's own list below |
+| Linux extras | OpenAL (audio); the five FFmpeg development packages only when `AX_ENABLE_VIDEO_PROBE=ON` (the dev default; the release package builds it OFF), plus Axmol's own list below |
 | Windows | Visual Studio 2022 (v14.39+); a win32 build is refused from a Linux host by design |
 | macOS | Xcode 16.4+ |
 
 Axmol's own Linux dependency list is the `$DEPENDS` array in the engine's `setup.ps1`. On top of it, this
-project requires the five FFmpeg modules and OpenAL when `AX_ENABLE_VIDEO_PROBE` is on:
+project requires the five FFmpeg modules and OpenAL when `AX_ENABLE_VIDEO_PROBE` is on; the release package
+builds it OFF because the video openings are a probe, so the package needs only OpenAL:
 
 ```
 libavformat-dev libavcodec-dev libavutil-dev libswscale-dev libswresample-dev libopenal-dev
@@ -164,6 +165,10 @@ with nothing in it. Staging is a separate, data-side job: extract the asset arch
 game and lay them out under the prefixes a manifest declares. This repository ships the **format**, not the
 plan; the project's own plan maps its prefixes to a local corpus and is not part of the source tree.
 
+A **release package** puts an empty `packs/` beside the executable and carries `docs/registry.tsv`, the
+asset-free manifest of what a complete set looks like. Drop your own extraction there, or set `PROBE_PACKS`;
+the app is the binary, the packs are yours.
+
 ## Layout
 
 ```
@@ -182,7 +187,7 @@ Source/
   fx/          the effect adapter (Effekseer; the Bishamon oracle behind BMB)
   dev/         dev-only viewers
   ss5/         vendored OPTPiX SpriteStudio player (MIT, unmodified; its provenance is recorded beside it)
-Content/       what ships beside the binary: the label face, the title theme, one intro card
+Content/       what ships beside the binary: the label face and one intro card (the title theme is pack content)
 ```
 
 ## Repository
