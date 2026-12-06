@@ -173,16 +173,12 @@ jobs:
             if ($crt) { Copy-Item "$($crt.FullName)\*" $dst }
           }
           @'
-          @echo off
-          cd /d "%~dp0"
-          BraveReverie.exe %*
-          '@ | Set-Content -Encoding ASCII "$dst/run.bat"
-          @'
           This directory is empty on purpose: this package ships no game data.
           Extract the packs from your own copy of the game (README.md -> Data) and put them here,
           or point PROBE_PACKS at their location. docs/registry.tsv lists a complete set.
           '@ | Set-Content -Encoding ASCII "$dst/packs/README.txt"
-          Compress-Archive -Path "$dst/*" -DestinationPath "dist/BraveReverie-windows-x64.zip" -Force
+          # Archive the folder, not its children: Windows users extract one folder and double-click the exe.
+          Compress-Archive -Path "$dst" -DestinationPath "dist/BraveReverie-windows-x64.zip" -Force
 
       - name: Keep the package
         uses: actions/upload-artifact@v7

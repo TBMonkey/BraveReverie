@@ -1,6 +1,6 @@
 # Contributing
 
-Thanks for looking. This repository is **private**, shared with a small team of collaborators; the rules below are the same either way.
+Thanks for looking. This repository is a **public snapshot mirror**, generated from a private monorepo; the rules below are the same either way.
 
 ## This repository is a mirror, not a history
 

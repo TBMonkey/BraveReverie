@@ -18,7 +18,7 @@ host system and never redistributed here.
 
 ## Special Thanks
 
-I would  like to extend thanks to many people and communities, for their diligence, support, or just love of the game. 
+I would like to extend thanks to many people and communities, for their diligence, support, or just love of the game.
 
 - **[aEnigmatic](https://github.com/aEnigmatic)** - FFBE Datamining and AI documentation
 - **[DanUgore](https://github.com/DanUgore)** - JP extracted data
@@ -27,6 +27,6 @@ I would  like to extend thanks to many people and communities, for their diligen
 - **[Hirurawa](https://github.com/Hirurawa)** - Exvius Reborn and Discord community
 - **Medevalchuck** - Data archaeologist and Memorial Edition
 - **Archel** - FFBE JP Offline
-- **[Sinzar](https://www.youtube.com/sinzar)** - Gameplay expert, with a immense library of reference videos
+- **[Sinzar](https://www.youtube.com/sinzar)** - Gameplay expert, with an immense library of reference videos
 - **[r/FFBraveExvius](https://reddit.com/r/FFBraveExvius/)** - Gaming community 
-- **Square-Enix** - For all the stories, art, and music for us to reverize
+- **Square Enix** - For all the stories, art, and music for us to reverize

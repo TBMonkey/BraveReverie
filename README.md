@@ -17,6 +17,20 @@ framework in the core domain and the content-pack provider, and the rest is this
 none of them is finished. The single source of truth for what is open is the project's work queue, which
 lives in the upstream repository and is not published here.
 
+## Download and run
+
+The release packages are built for Linux x86-64 and Windows x86-64. They carry the executable, the engine's
+shaders and the app's own `Content/` (the label face and one intro card). **They carry no game data:**
+`packs/` is empty by design, and `docs/registry.tsv` lists what a complete extraction looks like. Extract
+the packs from your own copy of the game (see [Data](#data)) into `packs/`, or point `PROBE_PACKS` at them.
+
+- **Windows**: extract the zip, open the extracted folder, and double-click `BraveReverie.exe`. No console,
+  no script, no flags.
+- **Linux**: extract the zip and run `./run.sh` (or `./BraveReverie` directly).
+
+The first launch shows the splash and the title screen. With no packs the shell is empty, which is the
+expected state of a fresh package.
+
 ## What this is
 
 The rendering half of the original client, reimplemented on **Axmol 3.x** (a cocos2d-x descendant): its
