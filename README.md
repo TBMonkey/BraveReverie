@@ -32,7 +32,7 @@ native desktop program instead of the shipped Android build.
 | Dimensional Vortex flow | built |
 | player state and save slots (one writer, in the state domain) | built |
 | effects | Effekseer `.efkefc` via the engine; the Bishamon (`.bmb`) adapter is a dev-only oracle, off by default |
-| video openings | probe only, needs FFmpeg |
+| video openings | probe only, opt-in (FFmpeg; the default build is the stub) |
 
 ## What it is not
 
@@ -51,13 +51,13 @@ native desktop program instead of the shipped Android build.
 | Language | **C++23**, the engine's own floor rather than a preference |
 | Build | CMake ≥ 3.22, a C++23 compiler (GCC 13+, Clang 16+, MSVC 19.39+), Python 3 |
 | CLI | PowerShell 7, because the `axmol` wrapper is bash and shells out to `pwsh` |
-| Linux extras | OpenAL (audio); the five FFmpeg development packages only when `AX_ENABLE_VIDEO_PROBE=ON` (the dev default; the release package builds it OFF), plus Axmol's own list below |
+| Linux extras | OpenAL (audio); the five FFmpeg development packages only for the opt-in video probe (`-DAX_ENABLE_VIDEO_PROBE=ON`; the default is OFF on every platform), plus Axmol's own list below |
 | Windows | Visual Studio 2022 (v14.39+); a win32 build is refused from a Linux host by design |
 | macOS | Xcode 16.4+ |
 
 Axmol's own Linux dependency list is the `$DEPENDS` array in the engine's `setup.ps1`. On top of it, this
-project requires the five FFmpeg modules and OpenAL when `AX_ENABLE_VIDEO_PROBE` is on; the release package
-builds it OFF because the video openings are a probe, so the package needs only OpenAL:
+project requires OpenAL; the five FFmpeg modules are needed only when `AX_ENABLE_VIDEO_PROBE` is ON, and
+every platform defaults it OFF (the video openings are a stub until a build opts in):
 
 ```
 libavformat-dev libavcodec-dev libavutil-dev libswscale-dev libswresample-dev libopenal-dev

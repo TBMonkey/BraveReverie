@@ -100,13 +100,9 @@ target_include_directories(bobs PUBLIC
 # waiting for the linker to prefer one.
 list(REMOVE_ITEM GAME_SOURCE ${BOBS_SOURCES})
 
-# The video probe (VideoNode) is an MVP feature with no hotpath use yet, and it needs FFmpeg. The option keeps a
-# platform without FFmpeg buildable without removing the feature: Linux stays ON, win32 defaults OFF for now.
-if(WIN32)
-  set(_AX_VIDEO_DEFAULT OFF)
-else()
-  set(_AX_VIDEO_DEFAULT ON)
-endif()
+# The video probe (VideoNode) is an MVP feature with no hotpath use yet, and it needs FFmpeg. It defaults OFF on
+# every platform so a build does not depend on a specific FFmpeg ABI; an opt-in build passes
+# -DAX_ENABLE_VIDEO_PROBE=ON and supplies the five libav modules.
 option(AX_ENABLE_VIDEO_PROBE "Build the FFmpeg video probe (VideoNode) -- OFF gives a stub that reports the gap" ${_AX_VIDEO_DEFAULT})
 if(AX_ENABLE_VIDEO_PROBE)
   list(REMOVE_ITEM GAME_SOURCE ${CMAKE_CURRENT_SOURCE_DIR}/Source/core/VideoNodeStub.cpp)

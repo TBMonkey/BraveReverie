@@ -16,10 +16,10 @@
 #    stack of our own PR commits, so upstream stock Axmol is not what this app is built against and would not
 #    prove anything. If that ref ever goes away, the job fails loudly rather than silently building something else.
 #
-# 3. The package is RELEASE and app-only: the game data is the user's own extraction, so the zip carries an
-#    empty `packs/` with a README and `docs/registry.tsv`, never the packs. The Linux build turns the video
-#    probe OFF, which drops the FFmpeg dependency (the probe is the only user; the video openings stay a stub).
-#    The Windows build defaults the probe OFF already.
+# 3. The package is optimized (RelWithDebInfo; the Linux binary is stripped, Windows PDBs are excluded) and
+#    app-only: the game data is the user's own extraction, so the zip carries an empty `packs/` with a README
+#    and `docs/registry.tsv`, never the packs. The video probe defaults OFF on every platform, which drops the
+#    FFmpeg dependency (the video openings stay a stub unless a build opts in).
 #
 # 4. `v*` is the only automatic trigger: it builds both packages and creates the GitHub Release. `snapshot-*`
 #    tags and branch pushes do not build. The release uses the `gh` CLI, not a third-party release action.
@@ -72,12 +72,10 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y -qq libopenal-dev
 
-      - name: Configure + build (Release, video probe OFF)
+      - name: Configure + build (probe OFF by default)
         run: |
           set -euo pipefail
-          # The engine binds -xc as an ARRAY; one string with a space reaches CMake as one argument and the
-          # probe stays ON. Two arguments is the form that works.
-          "$AX_ROOT/tools/cmdline/axmol" build -xc "-DCMAKE_BUILD_TYPE=Release" "-DAX_ENABLE_VIDEO_PROBE=OFF"
+          "$AX_ROOT/tools/cmdline/axmol" build
 
       - name: The runner can create an OpenGL context
         run: |
@@ -143,12 +141,11 @@ jobs:
           $ErrorActionPreference = "Stop"
           "y" | pwsh -File "$env:AX_ROOT/setup.ps1"
 
-      - name: Configure + build (Release)
+      - name: Configure + build
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
-          # -xb is an array too; pass the option and its value separately.
-          & "$env:AX_ROOT/tools/cmdline/axmol.ps1" build -xb "--config" "Release"
+          & "$env:AX_ROOT/tools/cmdline/axmol.ps1" build
 
       - name: Package (app + docs, no packs)
         shell: pwsh
