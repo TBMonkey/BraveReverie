@@ -203,11 +203,10 @@ int runPageProbe(ax::Node* owner, const char* formKey)
         std::printf("RESULT-PAGE: start page '%s' (%zu objectives)\n", flow.currentPageName(),
                     flow.model().challenges().size());
     }
-    // Next on EVERY page: the client's `changeNextScene` advances the form's list. Each page is wired as it is built;
-    // page two was left with a null action and the sequence stalled there (found in a live run).
-    s_advancePage = [&flow, &host, owner] {
+    // Next advances the form's list; `flow`/`host` are static locals, so they are named, not captured (MSVC C3495).
+    s_advancePage = [owner] {
         // The same fade the live path uses (`result::swapWithFade`), so the probe shows what the game shows.
-        swapWithFade(owner, [&flow, &host, owner] {
+        swapWithFade(owner, [owner] {
             Page* next = flow.advance();
             if (next == nullptr)
             {
