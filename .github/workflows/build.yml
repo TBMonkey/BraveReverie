@@ -75,7 +75,9 @@ jobs:
       - name: Configure + build (Release, video probe OFF)
         run: |
           set -euo pipefail
-          "$AX_ROOT/tools/cmdline/axmol" build -xc "-DCMAKE_BUILD_TYPE=Release -DAX_ENABLE_VIDEO_PROBE=OFF"
+          # The engine binds -xc as an ARRAY; one string with a space reaches CMake as one argument and the
+          # probe stays ON. Two arguments is the form that works.
+          "$AX_ROOT/tools/cmdline/axmol" build -xc "-DCMAKE_BUILD_TYPE=Release" "-DAX_ENABLE_VIDEO_PROBE=OFF"
 
       - name: The runner can create an OpenGL context
         run: |
@@ -145,7 +147,8 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
-          & "$env:AX_ROOT/tools/cmdline/axmol.ps1" build -xb "--config Release"
+          # -xb is an array too; pass the option and its value separately.
+          & "$env:AX_ROOT/tools/cmdline/axmol.ps1" build -xb "--config" "Release"
 
       - name: Package (app + docs, no packs)
         shell: pwsh
