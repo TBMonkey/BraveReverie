@@ -1041,8 +1041,13 @@ std::string Provider::logicalOf(std::string_view physical) const
     for (const auto& mount : _mounts)
     {
         const std::string root = mount.root;
-        if (given.size() > root.size() && given.compare(0, root.size(), root) == 0 && given[root.size()] == '/')
+        if (given.size() > root.size() && given.compare(0, root.size(), root) == 0)
         {
+            // The join separator is fs::path's, not always '/': a native Windows root joins with '\', and testing for
+            // '/' alone made every physical->logical remap fail SILENTLY (rows=0, an empty title screen).
+            const char sep = given[root.size()];
+            if (sep != '/' && sep != '\\')
+                continue;
             std::string logical = given.substr(root.size() + 1);
             while (!logical.empty() && logical.back() == '/')
                 logical.pop_back();
