@@ -1,7 +1,7 @@
 #pragma once
 // Ss5Gate -- the decoder gate for the vendored SS5 player.
 //
-// Built on every line now (AX-85, 2026-10-05: the 2.x-only carve-out is gone and the player is ported
+// Built on every line now (2026-10-05: the 2.x-only carve-out is gone and the player is ported
 // to 3.x; `MainScene.cpp` calls the mode unconditionally).
 //
 // Two passes, because they prove different things:

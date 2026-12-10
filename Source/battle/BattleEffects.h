@@ -284,7 +284,7 @@ private:
     };
 
     void emit(const Pending& p);
-    /** The one schedule every skill table shares (AX-110): effects + group sounds + shake, on 60 fps. */
+    /** The one schedule every skill table shares: effects + group sounds + shake, on 60 fps. */
     int scheduleSkill(const SkillEffectRow& skill,
                       const std::string& originTag,
                       const ax::Rect& casterRect,

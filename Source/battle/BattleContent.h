@@ -153,7 +153,7 @@ struct MonsterSkillRow
 };
 MonsterSkillRow monsterSkillRow(long long id);
 
-/** AX-125 -- the monster passive ASSIGNMENT's two tables (both sliced by the parts' `jmKe42Yg`). */
+/** The monster passive ASSIGNMENT's two tables (both sliced by the parts' `jmKe42Yg`). */
 struct MonsterPassiveSetRow
 {
     bool found   = false;

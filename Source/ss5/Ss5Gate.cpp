@@ -103,7 +103,7 @@ struct DecodeResult
     long long filesLoaded     = 0;
     long long framesDecoded   = 0;
     long long fail            = 0;
-    long long instanceParts   = 0;  // AX-85: parts whose refname names a sub-animation
+    long long instanceParts   = 0;  // Parts whose refname names a sub-animation
     long long instanceMissing = 0;  // of those, how many own no sub-player (a hard fail)
     long long instanceMoved   = 0;  // sub-players whose frame advanced across the timeline
 };
@@ -167,7 +167,7 @@ DecodeResult decode(const std::vector<std::string>& files, int maxFiles, bool ve
                     const int maxFrame = player->getMaxFrame();
                     const int last     = std::min(static_cast<int>(anims[j].numFrames), std::max(0, maxFrame));
 
-                    // AX-85 (audit correction): `setFrameNo` only assigns `_playingFrame`, so the
+                    // Audit correction: `setFrameNo` only assigns `_playingFrame`, so the
                     // 2.x-era loop that stood here proved file load + frame 0 and nothing else.
                     // Drive `update` - the scheduled path the runtime uses - so `setFrame` really
                     // decodes.  One call advances one source frame (dt = 1/fps, step 1).

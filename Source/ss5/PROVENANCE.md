@@ -21,7 +21,7 @@ whole point of keeping them is that `diff` against upstream stays meaningful.
 | `SS5PlayerData.h` | 117 | **verbatim** |
 | `ssShader_frag.h` | 34 | **verbatim, unused until increment 3** (the `u_selector` colour-blend shader) |
 | `ss5_compat.h` | -- | **ours** -- the 3.x bridge, not upstream |
-| `Ss5Gate.{h,cpp}` | -- | **ours** -- the decoder gate (built on 3.x since AX-85) |
+| `Ss5Gate.{h,cpp}` | -- | **ours** -- the decoder gate (built on 3.x) |
 | `LICENSE` | -- | **verbatim** |
 
 ## Local changes (2026-09-13, increment 1)
@@ -92,7 +92,7 @@ Supporting facts confirmed along the way (not changes):
 - `title_logo`'s `ffbe_logo` wordmark is **static by design**; the moving parts are the glow streaks. Time
   spent diagnosing a "frozen logo" that was never supposed to move.
 
-## Local changes -- AX-85 (2026-10-05): the player on 3.x, native
+## Local changes (2026-10-05): the player on 3.x, native
 
 The 2.x line is legacy and its tree is gone; this directory now builds **only** on 3.x, and the render
 surface was replaced rather than shimmed.  Deltas 1-15 above are the 2.x adaptation, kept as history.
@@ -105,5 +105,5 @@ surface was replaced rather than shimmed.  Deltas 1-15 above are the 2.x adaptat
 | 19 | the quad is the engine's own `V3F_T2F_C4B_Quad`; member spellings follow 3.x (`.position` / `.texCoord` / `.color`); `setTextureRect`/flip/content-size replicate `Sprite`'s plain-cell geometry, including the content-scale convention `Player::setFrame` compensates for | the 2.x names (`V3F_C4B_T2F`, `.vertices`/`.texCoords`/`.colors`) do not exist, and the type change is a field-order change, not an alias |
 | 20 | renames: `Color4B`->`Color32`, `CCLOG`/`CCLOGERROR`->`AXLOGI`/`AXLOGE`, `cocos2d::StringUtils::format`->`fmt::format`, `Mat4::IDENTITY`->`Mat4::identity`; `Player::_parts` is `Vector<Node*>` | the 3.x replacements (see `axmol/` at the pin) |
 | 21 | `Player::getInstancePlayer(int)` added | the gate's instance check needs the sub-player a part owns; the emitter type stays file-local |
-| 22 | `Ss5Gate` pass 2 drives `Player::update(1/fps)` instead of `setFrameNo` (which only assigns `_playingFrame`), and checks that every instance part owns a sub-player and that those sub-players move | the 2.x "7,404 frames" were 7,404 no-op assignments -- the AX-85 audit's most consequential finding.  The 3.x run: `framesDecoded=7404`, `instanceParts=50 missing=0 moved=25` |
+| 22 | `Ss5Gate` pass 2 drives `Player::update(1/fps)` instead of `setFrameNo` (which only assigns `_playingFrame`), and checks that every instance part owns a sub-player and that those sub-players move | the 2.x "7,404 frames" were 7,404 no-op assignments -- the audit's most consequential finding.  The 3.x run: `framesDecoded=7404`, `instanceParts=50 missing=0 moved=25` |
 | 23 | `SS5Player.h` forward-declares `ResourceSet` as `struct` (was `class`) | MSVC mangles a pointer to a class tag vs a struct tag differently (`PEAV` vs `PEAU`); the definition in `SS5Player.cpp` is `struct`, so the app TUs' `class` declaration would not link. GCC ignores the distinction. Found on the first win32 build (2026-11-16) |

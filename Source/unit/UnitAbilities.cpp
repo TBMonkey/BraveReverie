@@ -306,8 +306,8 @@ std::vector<LearnedAbility> unitLearnedAbilities(const UnitView& v)
                droppedNoDef, droppedParty);
     if (heldNvEx)
         printf(
-            "ABILITY: unit %d carries %d row(s) with nvExLv > 0 -- the NV-EX threshold is NOT applied "
-            "(AX-97), so this list may include rows the client holds back\n",
+            "ABILITY: unit %d carries %d row(s) with nvExLv > 0 -- the NV-EX threshold is NOT applied, "
+            "so this list may include rows the client holds back\n",
             v.id, heldNvEx);
     return out;
 }

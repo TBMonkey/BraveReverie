@@ -151,7 +151,7 @@ ax_setup_app_config(${APP_NAME})
 
 # Add any libraries you need to link to the project after this point
 
-# ---- the extracted Bishamon runtime (AX-104) ---------------------------------
+# ---- the extracted Bishamon runtime ------------------------------------
 # The client's own ml::bm / ml::bmfw middleware (tools/bmbhost), mapped from libgame.so under
 # Unicorn and driven from this app's GL context. BMB_NO_MAIN: no CLI half; BMB_USE_AXMOL_GL:
 # Axmol's glad GL headers and no EGL of its own. Design: ../../docs/bmb_axmol_adapter.md
@@ -177,7 +177,7 @@ endif()
 target_link_libraries(${APP_NAME} png)
 # The engine target. One-way: bobs knows nothing about the game, and the app knows bobs.
 target_link_libraries(${APP_NAME} bobs)
-# FP-CONTRACTION PARITY (AX-138, read 2026-10-16): the CLIENT's ARM64 formula chain is UN-contracted -- no
+# FP-CONTRACTION PARITY (read 2026-10-16): the CLIENT's ARM64 formula chain is UN-contracted -- no
 # `fmadd`/`fmsub` anywhere in `calcAttack` 0x1b26b44 or `calcMagicRecover` 0x1b2847c, only separate
 # `fmul`/`fadd`/`fdiv`. This target compiles with -O2 plus the toolchain's `-mfma`, where GCC's default
 # `-ffp-contract=fast` contracts mul+add into FMA (ONE rounding instead of two): the app object had 2 such
@@ -186,7 +186,7 @@ target_link_libraries(${APP_NAME} bobs)
 # arithmetic must evaluate the way the client's does.
 if(MSVC)
   # MSVC has no -ffp-contract; /fp:precise is its documented counterpart. NOT yet verified against the damage
-  # oracle on Windows -- the AX-138 guarantee needs a Windows vector run before it can be claimed there.
+  # oracle on Windows -- the guarantee needs a Windows vector run before it can be claimed there.
   target_compile_options(${APP_NAME} PRIVATE /fp:precise)
 else()
   target_compile_options(${APP_NAME} PRIVATE -ffp-contract=off)

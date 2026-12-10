@@ -340,7 +340,7 @@ int BattleTurn::isBattleEnd(BattleState& state)
         "BATTLEEND: the ENEMY party ended (`BattleParty::isEndBattle` 0x1aebad8, every unit's "
         "`BattleUnit::isEndBattle` 0x1bd4460) -- result 1 (VICTORY), `BattleManager+0x3a4` = 1; the turn machine "
         "STOPS here and the scene transition (`BattleScene::checkBattleEnd` 0x1e420cc + the win event) is not "
-        "built yet (AX-118)\n");
+        "built yet\n");
     return 1;
 }
 
@@ -685,10 +685,10 @@ bool BattleTurn::requestIssue(BattleState& state, int slot, int reserveCmd)
         why = state.battleResult() == 1
                   ? "the battle is OVER -- result 1 (VICTORY): `isBattleEnd` 0x1b0ac7c already decided, and the "
                     "scene's result transition (`BattleScene::checkBattleEnd` 0x1e420cc + the win event) is "
-                    "AX-118's next slice, not built"
+                    "the next slice, not built"
                   : "the battle is OVER -- result 2 (DEFEAT): `isBattleEnd` 0x1b0ac7c already decided, and the "
                     "scene's result transition (`BattleScene::checkBattleEnd` 0x1e420cc + the gameover event) "
-                    "is AX-118's next slice, not built";
+                    "is the next slice, not built";
     if (why == nullptr && !inputOpen(state))
         why = !s_startBattle
                   ? "the battle has not STARTED (`BattleManager+0x3ac` is 0 until the entry state 6)"
@@ -789,7 +789,7 @@ void BattleTurn::tickLive(BattleState& state, int frame, int delayFrames)
             battleAiResetTermStats();
             printf(
                 "TURN: the ENEMY turn (turnCnt=%d) -- the AI decides here and the decision is ISSUED through the "
-                "actors' own path (AX-121 slice 3); the turn stays open until that pipeline settles\n",
+                "actors' own path; the turn stays open until that pipeline settles\n",
                 state.turnCnt());
             if (!aiSeedPicked)
             {

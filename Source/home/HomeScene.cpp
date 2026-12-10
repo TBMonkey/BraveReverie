@@ -402,16 +402,16 @@ static void buildHomeState(UiLayoutConfig& cfg)
     const bool inSessionMission6 = false;
 
     printf(
-        "%s: AX-84 drivers: EventBadgeInfo=%zu record(s) [our state: player_state/EventBadgeInfo.tsv]; "
-        "P_GS_FEATURE_EXPEDITION=%s -> %s; in-session mission 2/6 absent (AX-46 has no mission model); "
+        "%s: drivers: EventBadgeInfo=%zu record(s) [our state: player_state/EventBadgeInfo.tsv]; "
+        "P_GS_FEATURE_EXPEDITION=%s -> %s; in-session mission 2/6 absent (there is no mission model); "
         "icon MST rows=%zu\n",
         cfg.tag.c_str(), badges.size(), haveExpd ? expdFlag.c_str() : "NEVER SET",
         expeditionOn ? "enabled" : "disabled", slotRows.size());
     for (const auto& kv : badges)
-        printf("%s: AX-84 badge record: %-32s isDisp=%d frame='%s'\n", cfg.tag.c_str(), kv.first.c_str(),
-               (int)kv.second.disp, kv.second.frame.c_str());
+        printf("%s: badge record: %-32s isDisp=%d frame='%s'\n", cfg.tag.c_str(), kv.first.c_str(), (int)kv.second.disp,
+               kv.second.frame.c_str());
     for (const auto& kv : slotRows)
-        printf("%s: AX-72 join: F_HOME_SCREEN_ICON_MST slot %-3s -> row '%s'\n", cfg.tag.c_str(), kv.first.c_str(),
+        printf("%s: join: F_HOME_SCREEN_ICON_MST slot %-3s -> row '%s'\n", cfg.tag.c_str(), kv.first.c_str(),
                kv.second.c_str());
 
     // ---- axis 1: the Main bar's badge (driver (ii), a reply payload) ----
@@ -437,10 +437,10 @@ static void buildHomeState(UiLayoutConfig& cfg)
             g.pages      = {{std::string(t.key), GearValue{true, b != badges.end() ? b->second.frame : "", 1.0f}}};
             g.driver =
                 "(ii) EventBadgeInfo::isDisp/getIconName -> HomeMainMenuIcon::setIcon 0x21e6f58; the record is "
-                "OUR state (player_state/EventBadgeInfo.tsv, AX-84)";
+                "OUR state (player_state/EventBadgeInfo.tsv)";
             g.clears = "a key with no record, or one whose isDisp is false -> the fallback blank banner";
             m.gears.push_back(g);
-            printf("%s: AX-72 badge %-32s -> page=%-30s frame='%s'\n", cfg.tag.c_str(), t.key, lit ? t.key : "blank",
+            printf("%s: badge %-32s -> page=%-30s frame='%s'\n", cfg.tag.c_str(), t.key, lit ? t.key : "blank",
                    lit ? b->second.frame.c_str() : t.fallback);
         }
     }
@@ -540,7 +540,7 @@ static void buildHomeState(UiLayoutConfig& cfg)
                 "a served mission-6 pool that is not full -- no mission state exists yet, so the pool is never "
                 "read and this resolves hidden");
         printf(
-            "%s: AX-84 main bar: arena=%d dim=%d arms=%d vortexOrb=%d clsmFull=%d (orb %lld/%lld); world always "
+            "%s: main bar: arena=%d dim=%d arms=%d vortexOrb=%d clsmFull=%d (orb %lld/%lld); world always "
             "available; no mission state -> mission 2/6 considered absent\n",
             cfg.tag.c_str(), (int)arenaOpen, (int)dimensionOpen, (int)armsOpen, (int)vortexOrbOn, (int)clsmOrbFull,
             orbPoint, orbMax);
@@ -563,7 +563,7 @@ static void buildHomeState(UiLayoutConfig& cfg)
             v.pages      = {{std::string(s.key), GearValue{true, "", 1.0f}}};
             v.driver =
                 "(ii) EventBadgeInfo::isDisp -> HomeMainMenuIcon::updateEventIcon 0x21e8954; the record is OUR "
-                "state (player_state/EventBadgeInfo.tsv, AX-84)";
+                "state (player_state/EventBadgeInfo.tsv)";
             v.clears = "a key with no record, or one whose isDisp is false -> hidden";
             m.gears.push_back(v);
             Gear f;
@@ -575,11 +575,11 @@ static void buildHomeState(UiLayoutConfig& cfg)
                 {std::string(s.key), GearValue{true, b != badges.end() ? b->second.frame : std::string(), 1.0f}}};
             f.driver =
                 "(ii) the record's own frame name (`getIconName` returns f2 only if the frame exists, 0x1df4c6c; "
-                "AX-73 D1 downgrades a missing frame below)";
+                "and a missing frame is downgraded below)";
             f.clears = "as above";
             m.gears.push_back(f);
-            printf("%s: AX-84 event strip %-32s -> page=%-32s frame='%s'\n", cfg.tag.c_str(), s.key,
-                   lit ? s.key : "blank", lit ? b->second.frame.c_str() : "-");
+            printf("%s: event strip %-32s -> page=%-32s frame='%s'\n", cfg.tag.c_str(), s.key, lit ? s.key : "blank",
+                   lit ? b->second.frame.c_str() : "-");
         }
     }
     // The four gated slots that DO have a layout row; `F_HOME_SCREEN_ICON_MST` gives five gated slots layout number 0
@@ -680,14 +680,14 @@ static void buildHomeState(UiLayoutConfig& cfg)
             g.pages      = {{"mst", GearValue{false, "", 1.0f}}};
             g.driver =
                 "(i) F_HOME_SCREEN_ICON_MST QvqubbO7 -- no slot's layout number is this row's number. "
-                "AX-73 D8 settled `home_icon_102` from the GATE, not the join: slot 15 "
+                "`home_icon_102` came from the GATE, not the join: slot 15 "
                 "(CHOCCOBO SLOT) maps to layout 0, so the Chocobo icon never came through the icon "
                 "MST at all -- `HomeScene::setLayout` 0x1e4a134 loads layout_slotminigame_icon.csv by "
                 "its OWN loadLayoutFromFileLoader call, gated by isDispSlotIcon 0x21ef3f8 -> "
                 "SlotManager::isSlotActive(). The role survives under `layout_slotminigame_icon1` "
                 "(same 284x106 box, same frame), and the row-name composer at 0x1cae6f8 can only build "
                 "a key the MST supplies, which no slot does.  THE 'no byte hits' LEG IS NOT EVIDENCE "
-                "(AX-73 audit finding 2): EVERY layout row name scores 0 -- controls `home_icon_103`, "
+                "(audit finding 2): EVERY layout row name scores 0 -- controls `home_icon_103`, "
                 "`home_icon_1`, `home_icon_4`, `slot_badge` -- while real frame names score 1, so that "
                 "test cannot tell this row from any other. The GATE leg above is what decides it. And "
                 "'unreachable' means 'never an MST target', not 'not a row': we still BUILD the row and "
@@ -702,8 +702,8 @@ static void buildHomeState(UiLayoutConfig& cfg)
         c.name  = "home_icon_layout_join";
         c.pages = {"mst", "csv_only"};
         m.controllers.push_back(c);
-        printf("%s: AX-72 icon join: %zu of 13 layout rows named by no MST slot -> %s\n", cfg.tag.c_str(),
-               orphans.size(), orphans.empty() ? "(none)" : orphans.front().c_str());
+        printf("%s: icon join: %zu of 13 layout rows named by no MST slot -> %s\n", cfg.tag.c_str(), orphans.size(),
+               orphans.empty() ? "(none)" : orphans.front().c_str());
     }
 
     // `DAILY LOGIN` (slot 6 -> `home_icon_3`) has NO visibility gate: `setupDailyLoginIcon` 0x21f023c picks one of six
@@ -746,7 +746,7 @@ static void buildHomeState(UiLayoutConfig& cfg)
             "(icon slot 9); also Ei5Kx2Bb on QB47tpMF";
         g.clears =
             "a RoyalParadeEntryInfoResponse whose 'G06ikrcL' is not 1, or no such reply -> early-out at "
-            "0x21f0374, leaving the base frame. (Was 'NOT RECOVERED'; recovered by AX-73 D3.) We hold no "
+            "0x21f0374, leaving the base frame. (Was 'NOT RECOVERED'; since recovered.) We hold no "
             "such response, so 'plain' is selected";
         m.gears.push_back(g);
     }
@@ -797,7 +797,7 @@ static void buildHomeState(UiLayoutConfig& cfg)
             g.base       = GearValue{false, "", 1.0f};
             g.pages      = {{"ss5", GearValue{true, "", 1.0f}}};
             g.driver     = "(i) setBundleIcon 0x21f0380 builds an SS5 player, not a sprite (bundle_icon_anime)";
-            g.clears     = "the SS5 player landing (AX-26/AX-58); no static frame exists in the corpus";
+            g.clears     = "the SS5 player landing; no static frame exists in the corpus";
             m.gears.push_back(g);
         }
     }
@@ -830,7 +830,7 @@ static void buildHomeState(UiLayoutConfig& cfg)
             ++n[2];
         }
         printf(
-            "%s: AX-72 M2 classification: legacy=%zu never_built=%zu unknown=%zu total=%zu "
+            "%s: M2 classification: legacy=%zu never_built=%zu unknown=%zu total=%zu "
             "(78 in the 2026-10-01 census, +1 since)\n",
             cfg.tag.c_str(), n[0], n[1], n[2], n[0] + n[1] + n[2]);
     }
@@ -845,8 +845,7 @@ static void buildHomeState(UiLayoutConfig& cfg)
             if (it != c.pages.end())
                 std::rotate(c.pages.begin(), it, it + 1);
             else
-                printf("%s: AX-72 PROBE_MANIFEST_PAGE='%s' is not a page; using 'current'\n", cfg.tag.c_str(),
-                       page.c_str());
+                printf("%s: PROBE_MANIFEST_PAGE='%s' is not a page; using 'current'\n", cfg.tag.c_str(), page.c_str());
             break;
         }
 }
@@ -872,8 +871,8 @@ static void resolveBadgePages(UiScene* ui, const UiStateManifest& state, const c
             const std::string& frame = p->second->text;
             if (!frame.empty() && SpriteFrameCache::getInstance()->getSpriteFrameByName(frame) == nullptr)
             {
-                printf("%s: AX-73 D1: %s names '%s', which no atlas holds -> blank page (as for no record)\n", tag,
-                       key.c_str(), frame.c_str());
+                printf("%s: %s names '%s', which no atlas holds -> blank page (as for no record)\n", tag, key.c_str(),
+                       frame.c_str());
                 ui->setControllerPage(key, "blank");
                 ++downgraded;
             }
@@ -885,7 +884,7 @@ static void resolveBadgePages(UiScene* ui, const UiStateManifest& state, const c
     for (const auto& s : kEventStrips)
         check(s.key);
     if (downgraded)
-        printf("%s: AX-73 D1: %d badge page(s) downgraded to the unheld-frame case\n", tag, downgraded);
+        printf("%s: %d badge page(s) downgraded to the unheld-frame case\n", tag, downgraded);
 }
 
 // `setBattleBgEffect` 0x1b30be8 / `addPlayer` 0x1ee6a54: FILE # CELLMAP, PACK/ANIME, LAYER_OFFSET[, Y_OFFSET],
@@ -1765,13 +1764,13 @@ UiScene* makeHomeUi()
             // what going through `setRowVisible` buys and what calling `setVisible` on the nodes never did.
             if (vis != s.vis || touch != s.touch)
             {
-                printf("PROBE_HOME: AX-73 ROUNDTRIP FAIL %-46s vis %d->%d touch %d->%d\n", s.row.c_str(), s.vis, vis,
-                       s.touch, touch);
+                printf("PROBE_HOME: ROUNDTRIP FAIL %-46s vis %d->%d touch %d->%d\n", s.row.c_str(), s.vis, vis, s.touch,
+                       touch);
                 ++bad;
             }
         }
         printf(
-            "PROBE_HOME: AX-73 round-trip: %zu controller(s), %zu non-home page(s) visited, %zu gear row(s), "
+            "PROBE_HOME: round-trip: %zu controller(s), %zu non-home page(s) visited, %zu gear row(s), "
             "%d mismatch(es) -> %s\n",
             cfg.state.controllers.size(), visited, before.size(), bad, bad ? "FAIL" : "PASS");
     }

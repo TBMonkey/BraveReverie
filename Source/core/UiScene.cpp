@@ -1350,7 +1350,7 @@ bool UiScene::init()
                 {"codeArt", std::to_string(st.codeArt)}});
     printf("%s: labels via TTF=%d system=%d (font=%s)\n", tag, st.ttfLabels, st.systemLabels, _cfg.fontPath.c_str());
     if (st.codeArt)
-        printf("%s: AX-72: %d row(s) built for code-written art\n", tag, st.codeArt);
+        printf("%s: %d row(s) built for code-written art\n", tag, st.codeArt);
 
     // ---- the state manifest: `pages[0]` first, after the build, before the dump ----
     // `-> applied=` when live != authored (even a misspelled `mypage icon_dailyreward1.png`), `Sprite` rows only.
@@ -1460,7 +1460,7 @@ bool UiScene::init()
             cancelTouch();
         };
         _eventDispatcher->addEventListenerWithSceneGraphPriority(listener, this);
-        printf("%s: interactive ON -- ax::PointerEventListener bound (down/up/cancel); AX-22 tap path\n", tag);
+        printf("%s: interactive ON -- ax::PointerEventListener bound (down/up/cancel); tap path\n", tag);
 #else
         // 2.x, RETAINED not dead-deleted: the 2.x checkout is gone, so this branch is unverified on both lines now;
         // removing the scaffolding is a separate cleanup (QUEUE.md, the touch port).

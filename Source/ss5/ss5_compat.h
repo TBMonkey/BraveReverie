@@ -1,5 +1,5 @@
 #pragma once
-// ss5_compat.h — the 3.x bridge for the vendored SpriteStudio SS5 sources (AX-85).
+// ss5_compat.h — the 3.x bridge for the vendored SpriteStudio SS5 sources.
 //
 // The vendored player is written against cocos2d-x 3.x and spells the engine `cocos2d::`
 // throughout.  Axmol ships a compatibility header for exactly that (`axmol/cocos2d.h` ends with
@@ -7,7 +7,7 @@
 //
 // The 2.x-era shim also carried a `#if SS5_AX_3X` split, because the two pinned Axmol lines
 // differed.  That is gone: 2.x is legacy, this directory is built on 3.x only, and a branch that
-// can no longer be compiled is rot rather than portability (the AX-85 audit, `PROVENANCE.md`).
+// can no longer be compiled is rot rather than portability (the audit, `PROVENANCE.md`).
 
 #include "axmol/cocos2d.h"
 #include "axmol/base/UTF8.h"  // `ax::StringUtils` (an alias of `text_utils`)

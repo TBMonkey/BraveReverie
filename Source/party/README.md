@@ -2,8 +2,7 @@
 
 **Status 2026-10-31: the folder itself still has no scene; the first battle-prep screen is the vortex's
 mission-challenge page (the client's `MissionChallengeScene`), built in `VortexFlow.cpp` for the vortex
-prototype and moved here when the shared prep replaces the vortex's router.** The work is `QUEUE.md`'s
-**AX-154**, and its design home is [`docs/design/battle_prep/README.md`](../../../../docs/design/battle_prep/README.md).
+prototype and moved here when the shared prep replaces the vortex's router.** Its design home is [`docs/design/battle_prep/README.md`](../../../../docs/design/battle_prep/README.md).
 Read that first; this file is the folder's contract, not the plan.
 
 ## What belongs here
@@ -28,7 +27,7 @@ workstream's file conventions (`docs/CONVENTIONS.md` §2.1), enforced by `health
   does; a screen that parses a `.tsv` is a second source of truth.
 - **No invented layout.** A page is built from the shipped layout CSV through the existing `UiScene` path;
   `docs/analysis/FFBE_UI_COMPOSITION_MODEL.md`'s idioms must be read before any row is placed.
-- **No behaviour that departs from the client** without a `docs/DEPARTURES.md` row -- and where AX-154's
+- **No behaviour that departs from the client** without a `docs/DEPARTURES.md` row -- and where the
   screens are **not yet recovered**, the stand-in is named plainly in the design map, not tuned until it looks
   close.
 

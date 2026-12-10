@@ -156,7 +156,7 @@ int BattleStartQueue::arm(BattleState& state, const std::string& fixturePath)
     printf("TURNQUEUE: arm -- %d row(s) from %s\n", rowsRead, fixturePath.c_str());
     printf(
         "TURNQUEUE:   the arm source is AUTHORED (this fixture): the host has no passive list, and our "
-        "content carries no proc-103 passive -- see AX-118\n");
+        "content carries no proc-103 passive\n");
     printf(
         "TURNQUEUE:   filter: procId == %d only ([Start of Battle] Auto-Ability; "
         "`BattleUnitPassive::getList` 0x1c18124 compares `BattlePassiveParam::getProcID()`)\n",

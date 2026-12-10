@@ -4,7 +4,7 @@ namespace result
 {
 namespace
 {
-/** A drop's category is the kind the reply spells (`AX-190`: kind 0 drops, 5 treasure, 10 unit drops). */
+/** A drop's category is the kind the reply spells (kind 0 drops, 5 treasure, 10 unit drops). */
 Kind kindOfCategory(int category)
 {
     switch (category)

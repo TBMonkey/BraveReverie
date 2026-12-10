@@ -484,7 +484,7 @@ int BattleEffects::scheduleSkill(const SkillEffectRow& skill,
     if (skill.phasedQueueUnread)
         printf(
             "BATTLEFX:   the effectFrame carries %d `@` phases -- the client queues one action per phase "
-            "(BattleUnitSkill::setEffectFrame -> readySkill); AX-111 (a) plays them SEQUENTIALLY: each phase's own "
+            "(BattleUnitSkill::setEffectFrame -> readySkill); they play SEQUENTIALLY: each phase's own "
             "rows are scheduled when that phase's action starts (this call schedules phase %d of the %zu segment(s))\n",
             skill.phaseCount, _activePhase, skill.segments.size(), skill.phaseCount, skill.segments.size());
     for (std::size_t s = 0; s < skill.segments.size(); ++s)

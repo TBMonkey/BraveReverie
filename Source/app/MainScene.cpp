@@ -22,7 +22,7 @@
 #include "VideoNode.h"   // PROBE_MODE=video: the two-stream VP9 video probe
 #include "ss5/Ss5Gate.h"
 #include "ss5/SS5Player.h"           // the vendored SpriteStudio player, now built on 3.x
-#include "EdgeAnimePlayer.h"         // the unit/monster sprite player (EdgeAnime; AX-6 animation row)
+#include "EdgeAnimePlayer.h"         // the unit/monster sprite player (EdgeAnime)
 #include "BattleBg.h"                // the shared battle-background SS5 startup (one home, two callers)
 #include "BattleTouch.h"             // the battle's own touch rule (the manager's tile hold/flick)
 #include "BattleFlickNavi.h"         // the long-press command overlay (the recovered flick navi)
@@ -1892,7 +1892,7 @@ static void printTitleWiring()
         "btn_recover, Label_login_options\n");
     printf(
         "TITLE:   wired in this host: btn_info -> the info screen (and `sub_header_back_btn` -> back); "
-        "the rest are pressable but inert (QUEUE.md AX-33)\n");
+        "the rest are pressable but inert\n");
     // The session the title's account cluster would read. Nothing is injected into a label yet: which row
     // shows which field is NOT recovered (see screen_ladder.md), and guessing it would be dressing it up.
     printSession("TITLE");
@@ -3035,7 +3035,7 @@ bool MainScene::init()
                 printf("BATTLE: effect FAILED: %s\n", efkPath.c_str());
         }
         else
-            printf("BATTLE: effect=OFF (static slice; set PROBE_EFFECT=<path> for the AX-18 integration)\n");
+            printf("BATTLE: effect=OFF (static slice; set PROBE_EFFECT=<path> for the integration)\n");
 
         // ---- battle UI scaffold: the shipped battle layout, on top of the live scene. `layout_battle_common.csv`
         // is the whole screen (field_area, unit_panel1..6, the footer buttons); `FFBE_LAYOUT_FORMAT.md` has the rows.
@@ -4533,8 +4533,7 @@ bool MainScene::init()
                     else
                         printf(
                             "BATTLEDMG: cmd %d row %lld: no computed value -- %s (pt=%d; the arm table maps the "
-                            "other process types' tokens, but their FORMULA is not ported: the magic twin is "
-                            "AX-114 (c))\n",
+                            "other process types' tokens, but their FORMULA is not ported)\n",
                             reserveCmd, rowId, note.c_str(), pt);
                 }
             }
@@ -5625,9 +5624,8 @@ void MainScene::startSplashLogo(int index, bool immediate)
             "BOOT: splash -> PostStartupScene (headless: processCheckLogin -> LoginServiceManager::"
             "isLoggedIn -> changeSceneTitle() -> 4)\n");
         printf(
-            "BOOT: connect substituted by the session fixture (AX-25). A synthetic server is LIVE now, not "
-            "gated on us: FFBE_SERVER_CONTRACT.md §6 owns what it takes and APK_emulator_work/ does the work "
-            "[AX-52]\n");
+            "BOOT: connect substituted by the session fixture. A synthetic server is LIVE now, not "
+            "gated on us: FFBE_SERVER_CONTRACT.md §6 owns what it takes and APK_emulator_work/ does the work\n");
         if (_bootMode || s_playMode)
         {
             // The client CHANGES SCENE here (`changeSceneTitle() -> 4`) and the splash backdrop dies with it;

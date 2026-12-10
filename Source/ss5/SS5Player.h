@@ -539,7 +539,7 @@ public:
 
     /**
      * The instance sub-player owned by part `partIndex`, or nullptr when that part owns none.
-     * AX-85: the gate's instance check, and the seam for any future consumer that needs the
+     * The gate's instance check, and the seam for any future consumer that needs the
      * sub-timeline.  (The sub-player type itself stays file-local in SS5Player.cpp.)
      */
     Player* getInstancePlayer(int partIndex) const;

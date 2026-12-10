@@ -748,7 +748,7 @@ struct State
  * Ss5PartNode
  */
 /**
- * Ss5PartNode - one SS5 part's quad emitter (AX-85).
+ * Ss5PartNode - one SS5 part's quad emitter.
  *
  * WHY NOT A Sprite.  The 2.x-era class derived from `Sprite` and overrode
  * `draw(Renderer*, const Mat4&, uint32_t)`.  At 3.x the virtual is
@@ -1455,7 +1455,7 @@ const char* Player::getPartName(int partId) const
     return name;
 }
 
-// The instance sub-player owned by a part (AX-85; see the header).
+// The instance sub-player owned by a part (see the header).
 Player* Player::getInstancePlayer(int partIndex) const
 {
     if (partIndex < 0 || partIndex >= static_cast<int>(_parts.size()))
