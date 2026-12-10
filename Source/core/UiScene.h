@@ -235,7 +235,7 @@ struct UiLayoutConfig
         int shx = 0, shy = 0;    // shadow offset, layout space (y-down)
         int sr = 0, sg = 0, sb = 0;
 
-        // The MINI-BUTTON path (notes/ax27_createStringLabelList.md §AX-27b): a DIFFERENT function -- one
+        // The MINI-BUTTON path: a DIFFERENT function -- one
         // `StringLabel` anchored ANCHOR_MIDDLE (0x1f28120) at the BUTTON row's centre, so `align` is a compass
         // position; on tightContent it is NOT used. The (w,h)+(LEFT,CENTRE) passed are never read (0x2a63be8).
         std::string refRow;          // reference point comes from ANOTHER row's rect ("" = this row's own)
@@ -408,7 +408,7 @@ public:
     const std::function<void(const std::string&)>& activateHandler() const { return _cfg.onActivate; }
     // The touch walk itself, in DESIGN space, shared by the listener and by the `PROBE_TOUCH` probe so the
     // decision can be exercised without a window.  Returns the row that took the touch, or "" if none did.
-    // Only a row that CONSUMES the touch may swallow it - see the body (AX-27b review finding 1).
+    // Only a row that CONSUMES the touch may swallow it - see the body.
     std::string handleTouchAt(float designX, float designY);
     // `layoutRect` (below): the row's design-space rect, bottom-left origin, y = BOTTOM edge, recorded even
     // when unresolved. `moveRows`: MoveBy(0.1 s, (∓screenWidth,0)) per row, no easing, as the client does

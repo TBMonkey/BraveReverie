@@ -6810,7 +6810,7 @@ void MainScene::update(float delta)
                     if (!one.empty())
                     {
                         std::vector<int> v;
-                        std::string paramsCsv;  // AX-126b: a ':'-separated param list, when the caller wants one
+                        std::string paramsCsv;  // A ':'-separated param list, when the caller wants one
                         const bool enemy = (one[0] == 'E' || one[0] == 'e');
                         const int slot   = std::atoi(one.c_str() + 1);
                         std::size_t p2   = one.find(',');
@@ -7355,8 +7355,8 @@ void MainScene::update(float delta)
                 // Hold a control so a capture shows its pressed (`_btn2`) graphic.
                 if (const char* pr = std::getenv("PROBE_UI_PRESS"))
                     _ui->press(pr, true);
-                // Drive the REAL touch walk at a design-space point - the instrument for the AX-27b review's
-                // hit-test finding (an inert label's rect used to swallow the button underneath its centre).
+                // Drive the REAL touch walk at a design-space point - the instrument for a hit-test
+                // finding (an inert label's rect used to swallow the button underneath its centre).
                 if (const char* pt = std::getenv("PROBE_TOUCH"))
                 {
                     const std::string s2(pt);
