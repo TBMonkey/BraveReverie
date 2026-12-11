@@ -992,10 +992,10 @@ std::string Provider::file(std::string_view logicalDir, std::string_view name)
     // The mapping is why the sweep can go site by site instead of rewriting every config builder first.
     const std::string physical(logicalDir);
     const std::string mapped = logicalOf(physical);
-    if (mapped.empty() && !physical.empty() && physical[0] == '/')
+    if (mapped.empty() && !physical.empty() && fs::path(physical).is_absolute())
     {
-        // An OVERRIDE dir (`PROBE_PLAYER_STATE`, `PROBE_BATTLE_CONTENT`, `PROBE_UNIT_DIR`) is outside every mount, and
-        // "" would silently drop the data. Join physically, trace `file.raw`: the override works, the bypass is visible.
+        // An OVERRIDE dir outside every mount joins physically and traces `file.raw`; `is_absolute` also covers
+        // a native Windows `C:\...` path, which the old `physical[0] == '/'` test sent down the logical branch.
         std::string::size_type first = 0;
         while (first < name.size() && name[first] == '/')
             ++first;
@@ -1049,6 +1049,9 @@ std::string Provider::logicalOf(std::string_view physical) const
             if (sep != '/' && sep != '\\')
                 continue;
             std::string logical = given.substr(root.size() + 1);
+            // Manifest keys are '/'; `fs::path::string()` on Windows is '\'. The native form was rejected by
+            // `validLogical`, so every physical-dir caller missed on Windows while the same call passed on Linux.
+            std::replace(logical.begin(), logical.end(), '\\', '/');
             while (!logical.empty() && logical.back() == '/')
                 logical.pop_back();
             return logical;

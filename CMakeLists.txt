@@ -44,6 +44,12 @@ set(APP_NAME BraveReverie)
 
 project(${APP_NAME})
 
+# One window on a double-click. The Win32 template's main.cpp used to allocate a second, console window in every
+# build; `opt_CONSOLE` is the engine's own switch (AXBuildHelpers.cmake: subsystem + `_CONSOLE`), so a diagnostic
+# run is a build flag rather than the shipped shape. The transcript still goes to `PROBE_LOG=<file>` either way.
+option(BR_WIN32_CONSOLE "Win32: console subsystem and a log window (diagnostics)" OFF)
+set(opt_CONSOLE ${BR_WIN32_CONSOLE} CACHE BOOL "" FORCE)
+
 if(XCODE)
   set(CMAKE_XCODE_GENERATE_TOP_LEVEL_PROJECT_ONLY TRUE)
 endif()

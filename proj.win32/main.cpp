@@ -26,8 +26,8 @@
 #include "main.h"
 #include "AppDelegate.h"
 
-// Uncomment to enable win32 console
-#define USE_WIN32_CONSOLE
+// No console window by default: CMake's `BR_WIN32_CONSOLE=ON` selects the console subsystem instead (the
+// engine's `opt_CONSOLE`). A packaged run that needs the transcript uses `PROBE_LOG=<file>`.
 
 using namespace ax;
 
@@ -48,10 +48,6 @@ int WINAPI _tWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPTSTR lpCmdL
 {
     UNREFERENCED_PARAMETER(hPrevInstance);
     UNREFERENCED_PARAMETER(lpCmdLine);
-
-#    ifdef USE_WIN32_CONSOLE
-#        include "axmol/platform/win32/EmbedConsole.h"
-#    endif
 
     auto result = axmol_main(__argc, __targv);
 

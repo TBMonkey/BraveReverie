@@ -551,8 +551,18 @@ std::string resolveBgmOgg(const std::string& acbFileName)
     return found;
 }
 
-// `BgImage` is a bare filename the client's FileManager resolves; the corpus copy is unique, so a bounded search in
-// `common_lang/battlebg` is the honest stand-in and the hit is reported, not assumed.
+// The pack's own vintage ordering (`Ver<N>_...`), newest wins -- the same rule as `resolveItemFile` and
+// `resolveMonsterArtDir`. `-1` means the directory carries no vintage and loses to any that does.
+static int vintageOfDir(const std::filesystem::path& dir)
+{
+    const std::string name = dir.filename().string();
+    if (name.rfind("Ver", 0) != 0 || !std::isdigit(static_cast<unsigned char>(name[3])))
+        return -1;
+    return std::atoi(name.c_str() + 3);
+}
+
+// `BgImage` is a bare filename the client resolves; the name is NOT unique across vintages (the Intangir plate is in
+// Ver1, Ver17 and Ver19, and Ver1's art differs), so the first hit is a coin toss and the newest vintage is the rule.
 std::string resolveBattleBgFile(const std::string& fileName)
 {
     if (fileName.empty())
@@ -560,17 +570,26 @@ std::string resolveBattleBgFile(const std::string& fileName)
     namespace fs          = std::filesystem;
     const std::string dir = res::dir("cpk_extract/common_lang/battlebg");
     std::error_code ec;
-    // The corpus is a symlink farm (`gl/art`); a recursive iterator does NOT descend symlinked pack dirs by
-    // default, so without the option the home/battle backdrop resolves to nothing and the screen goes black.
+    // `follow_directory_symlink`: a recursive iterator does not descend symlinked pack dirs by default, and the
+    // corpus is a symlink farm (without it the backdrop resolves to nothing and the screen goes black).
+    std::string best;
+    int bestVintage = -1;
     for (fs::recursive_directory_iterator it(dir, fs::directory_options::follow_directory_symlink, ec), end; it != end;
          it.increment(ec))
     {
         if (ec)
             break;
-        if (it->is_regular_file() && it->path().filename() == fileName)
-            return it->path().string();
+        if (!it->is_regular_file() || it->path().filename() != fileName)
+            continue;
+        const int vintage           = vintageOfDir(it->path().parent_path());
+        const std::string candidate = it->path().string();
+        if (best.empty() || vintage > bestVintage || (vintage == bestVintage && candidate < best))
+        {
+            best        = candidate;
+            bestVintage = vintage;
+        }
     }
-    return {};
+    return best;
 }
 
 // An item id is not a file name: `F_ICON_MST.ndjson` maps it to art (`201000800` -> `item_8142.png`) in a

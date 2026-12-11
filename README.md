@@ -31,7 +31,8 @@ files, and **no game data**: the packs folder ships empty.
 
 1. Extract the zip.
 2. Put your extracted game assets into the packs folder beside the executable. See [Data](#data).
-3. **Windows**: double-click `BraveReverie.exe`. **Linux**: run the executable in the same folder.
+3. **Windows**: double-click `BraveReverie.exe`. **Linux**: run `./run.sh`; if the executable bit was lost (an
+   Actions artifact download sets every file to 644), run `bash run.sh` -- it restores the binary's bit.
 
 ## Requirements
 
@@ -65,7 +66,9 @@ cd BraveReverie
 axmol build
 ```
 
-The binary lands under the project's build directory.
+The binary lands under the project's build directory. A Windows build opens one window: the log console is a
+diagnostic shape, `axmol build -xc -DBR_WIN32_CONSOLE=ON`, while `PROBE_LOG=<file>` writes the transcript
+alongside the normal window.
 
 ## Data
 

@@ -29,23 +29,25 @@ BattleWave::Step BattleWave::init(int mission, int startPhase)
     _mission = mission;
     _rows    = phaseRows(mission);
     _order   = 0;
-    _phase   = startPhase > 1 ? startPhase - 1 : 0;
+    // `_phase` is the row BEFORE the first one visited: `progress()` increments first (0x204e6d4). The test is
+    // against `startPhase`, not `_phase` -- testing the already-decremented value made every phase 1 look absent.
+    _phase = startPhase > 1 ? startPhase - 1 : 0;
     // The fixture is a SLICE of what the mission serves, so its first row may be numbered above 1; starting past
     // every row we hold would refuse the fight, so the walk starts at the lowest row we do hold -- named, never silent.
     if (!_rows.empty())
     {
         bool any = false;
         for (const BattlePhaseRow& r : _rows)
-            if (r.phase == _phase)
+            if (r.phase == startPhase)
                 any = true;
         if (!any)
         {
-            const int want = _phase;
-            _phase         = _rows.front().phase;
-            logx::emit(logx::Cat::Content, logx::Level::Warn, "content.missing",
-                       "the mission's phase row is not in the fixture; starting at the lowest row we hold",
-                       {logx::Field{"mission", std::to_string(mission)}, logx::Field{"phase", std::to_string(want)},
-                        logx::Field{"start", std::to_string(_phase)}});
+            _phase = _rows.front().phase - 1;
+            logx::emit(
+                logx::Cat::Content, logx::Level::Warn, "content.missing",
+                "the mission's phase row is not in the fixture; starting at the lowest row we hold",
+                {logx::Field{"mission", std::to_string(mission)}, logx::Field{"phase", std::to_string(startPhase)},
+                 logx::Field{"start", std::to_string(_phase + 1)}});
         }
     }
     if (_rows.empty())
@@ -57,10 +59,10 @@ BattleWave::Step BattleWave::init(int mission, int startPhase)
     printf(
         "WAVEBATTLE: mission %d, %zu phase row(s), %d battle(s); starting at phase %d (`WaveBattleScene` walks "
         "`MissionPhaseMstList` by phase NUMBER, not by list order -- 0x204dba4)\n",
-        mission, _rows.size(), battleCount(), _phase);
+        mission, _rows.size(), battleCount(), _phase + 1);
     for (const BattlePhaseRow& r : _rows)
         printf("WAVEBATTLE:   phase %-2d type=%d '%s' target=%s%s\n", r.phase, r.type, r.nameJp.c_str(),
-               r.targetId.c_str(), r.phase == _phase ? "  <- start" : "");
+               r.targetId.c_str(), r.phase == _phase + 1 ? "  <- start" : "");
     // The client enters at state 0x3b and walks; a scene carries no encounter, so the caller's build starts at
     // the first step that is not one. A disabled phase never stops the walk (progress() skips it).
     for (int guard = 0; guard < 64; ++guard)

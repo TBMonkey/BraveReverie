@@ -2671,7 +2671,9 @@ bool MainScene::init()
                 "enemy content has nothing to resolve\n",
                 _battleInputs->phase, static_cast<int>(waveStart), static_cast<int>(BattleWave::Step::End),
                 static_cast<int>(BattleWave::Step::Blocked));
-        if (_battleWave->phase() != _battleInputs->phase)
+        // Only a BATTLE step re-reads the walk's phase. On End/Blocked `phase()` is past the list (or the refused
+        // row); re-resolving it replaced a valid phase with the default bg and no enemies.
+        if (waveStart == BattleWave::Step::Battle && _battleWave->phase() != _battleInputs->phase)
         {
             printf(
                 "WAVEBATTLE: the selected phase %d is a scene -- the first BATTLE is phase %d; the enemy content "

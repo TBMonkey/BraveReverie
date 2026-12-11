@@ -1,6 +1,6 @@
 # Build the app on demand, and build + release the packages on a v* tag.
 #
-# Five decisions are deliberate and worth the reader's time:
+# Six decisions are deliberate and worth the reader's time:
 #
 # 0. Manual only (`workflow_dispatch`), except a `v*` tag. A snapshot push is a release of the source, not a
 #    request for a build; a `v*` tag is the explicit release dictation. Run a manual build from the Actions
@@ -24,6 +24,10 @@
 # 4. `v*` is the only automatic trigger: it builds both packages and creates the GitHub Release. `snapshot-*`
 #    tags and branch pushes do not build. The release uses the `gh` CLI, not a third-party release action.
 #
+# 5. Artifacts are uploaded as DIRECTORIES, not zips. GitHub wraps every artifact in a zip of its own, so
+#    uploading `dist/...zip` handed the downloader a zip inside a zip. The Release job builds the two
+#    archives itself, where the Linux executable bit can be restored after the artifact round-trip.
+#
 # What these jobs do NOT do: run the app or stage game content. Every probe mode needs content the repository
 # does not carry, so a content gate belongs where the data is. What they prove is the claim a fresh clone can
 # be held to: it compiles on the host, the Linux runner can create an OpenGL context, and the package starts
@@ -39,6 +43,10 @@ on:
         type: choice
         options: [both, linux, windows]
         default: both
+      console:
+        description: "Windows: build with the log console (diagnostics only)"
+        type: boolean
+        default: false
   push:
     tags: ['v*']
 
@@ -102,6 +110,8 @@ jobs:
           #!/usr/bin/env bash
           set -euo pipefail
           cd "$(dirname "$0")"
+          # An Actions artifact download strips every mode to 644; `bash run.sh` must still launch.
+          [ -x ./BraveReverie ] || chmod +x ./BraveReverie
           exec ./BraveReverie "$@"
           SH
           chmod +x "$dst/run.sh"
@@ -110,13 +120,16 @@ jobs:
           Extract the packs from your own copy of the game (README.md -> Data) and put them here,
           or point PROBE_PACKS at their location. docs/registry.tsv lists a complete set.
           TXT
-          (cd dist && zip -qr BraveReverie-linux-x64.zip BraveReverie-linux-x64)
 
       - name: Keep the package
         uses: actions/upload-artifact@v7
         with:
+          # `dist` (not the package dir): upload-artifact roots at the least common ancestor, so this keeps
+          # the top folder in the artifact and a downloader unzips once to `BraveReverie-linux-x64/`.
           name: BraveReverie-linux-x64-package
-          path: dist/BraveReverie-linux-x64.zip
+          path: dist
+          # `Content/res` holds only `.gitkeep`; without this the empty directory disappears from the package.
+          include-hidden-files: true
           if-no-files-found: error
 
   windows:
@@ -145,7 +158,12 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
-          & "$env:AX_ROOT/tools/cmdline/axmol.ps1" build
+          # The shipped shape is one window; `console: true` adds the log window for a diagnosis only.
+          if ("${{ inputs.console }}" -eq "true") {
+            & "$env:AX_ROOT/tools/cmdline/axmol.ps1" build -xc -DBR_WIN32_CONSOLE=ON
+          } else {
+            & "$env:AX_ROOT/tools/cmdline/axmol.ps1" build
+          }
 
       - name: Package (app + docs, no packs)
         shell: pwsh
@@ -177,14 +195,16 @@ jobs:
           Extract the packs from your own copy of the game (README.md -> Data) and put them here,
           or point PROBE_PACKS at their location. docs/registry.tsv lists a complete set.
           '@ | Set-Content -Encoding ASCII "$dst/packs/README.txt"
-          # Archive the folder, not its children: Windows users extract one folder and double-click the exe.
-          Compress-Archive -Path "$dst" -DestinationPath "dist/BraveReverie-windows-x64.zip" -Force
 
       - name: Keep the package
         uses: actions/upload-artifact@v7
         with:
+          # `dist` (not the package dir): upload-artifact roots at the least common ancestor, so this keeps
+          # the top folder in the artifact and a downloader unzips once to `BraveReverie-windows-x64/`.
           name: BraveReverie-windows-x64-package
-          path: dist/BraveReverie-windows-x64.zip
+          path: dist
+          # `Content/res` holds only `.gitkeep`; without this the empty directory disappears from the package.
+          include-hidden-files: true
           if-no-files-found: error
 
   release:
@@ -206,6 +226,12 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
+          set -euo pipefail
+          # Artifacts arrive as directories; the release needs archives. Restore BOTH Linux bits first: an
+          # upload/download round-trip sets every file to 644, and an unexecutable binary is a silent defect.
+          chmod +x dist/BraveReverie-linux-x64/BraveReverie dist/BraveReverie-linux-x64/run.sh
+          (cd dist && zip -qr BraveReverie-linux-x64.zip BraveReverie-linux-x64)
+          (cd dist && zip -qr BraveReverie-windows-x64.zip BraveReverie-windows-x64)
           gh release create "$GITHUB_REF_NAME" dist/*.zip \
             --title "$GITHUB_REF_NAME" \
             --notes "Source-only binaries. This release ships no game data: extract the packs from your own copy of the game and point the app at them (README.md -> Data, and docs/registry.tsv)."
