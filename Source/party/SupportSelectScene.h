@@ -1,7 +1,6 @@
 // SupportSelectScene -- the companion picker (`SupportSelectScene`, id 10015): the list between the mission
 // detail and the departure page. Composition read from setLayout 0x2276220 / loadFiles 0x2275b04.
 // Why its own module: it is the prep chain's one list screen; the departure page owns the loadout record.
-// Cites: design/battle_prep/README.md §2-§3; the battle-prep design notes for the rows.
 // Not modelled: the five server tab lists are one served list here; the Sort/Filter button flips its own state
 // (the setting scene behind it is unbuilt); the own-unit branch and the row's summon/vision-card art are not drawn.
 

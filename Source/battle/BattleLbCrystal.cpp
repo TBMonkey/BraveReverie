@@ -104,7 +104,7 @@ void BattleLbCrystal::spawn(ax::Node* parent,
             onLand();
         return;
     }
-    // ONE cell, not the 128x32 sheet (the operator's "four in a line"). The first cell is the crystal's first frame.
+    // ONE cell, not the 128x32 sheet (the reported "four in a line"). The first cell is the crystal's first frame.
     ax::Sprite* crystal = ax::Sprite::createWithTexture(texture, ax::Rect(0.0f, 0.0f, kCell, kCell));
     if (crystal == nullptr)
     {

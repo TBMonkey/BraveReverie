@@ -160,7 +160,7 @@ static std::vector<std::string> splitTabs(const std::string& line)
 }
 
 // ---- the LIST-class loader (row tables) ----
-// Key = first column; a non-numeric key is COUNTED and skipped, never a row (`unit_data_layer.md`).
+// Key = first column; a non-numeric key is COUNTED and skipped, never a row.
 long long loadRowTable(const std::string& path, std::map<long long, std::map<std::string, std::string>>& out)
 {
     out.clear();
@@ -202,7 +202,7 @@ long long loadRowTable(const std::string& path, std::map<long long, std::map<std
 }
 
 // ---- the session: the login record's stand-in ----
-// No wire encoding (`FFBE_SERVER_CONTRACT.md` §2.1, §6): this substitutes STATE for TRANSPORT; names are getters.
+// No wire encoding: this substitutes STATE for TRANSPORT; names are getters.
 
 const Session& session()
 {
@@ -237,7 +237,7 @@ void printSession(const char* tag)
 }
 
 // ---- the player's own state: the INSTANCE half of the client's data model ----
-// Server-authoritative, no local save (`FFBE_SERVER_CONTRACT.md` §2.3): OURS, keyed by the client's getters.
+// Server-authoritative, no local save: OURS, keyed by the client's getters.
 int needUnitExpByUnitId(int unitId, int lv)
 {
     static bool loaded = false;
@@ -386,7 +386,7 @@ std::string jsonStr(const std::string& line, const std::string& token, bool* fou
 }
 
 // `HomeScene::setBg` (0x1e54fd4) reads the last battle's BgID (`UserActualInfo+0x24`) through `BattleBgMstList`,
-// falling back to **100022**; the row carries `BgImage` and the SS5 spec (`queue_detail.md`).
+// falling back to **100022**; the row carries `BgImage` and the SS5 spec.
 BattleBgRow battleBgRow(long long rowId)
 {
     BattleBgRow out;
@@ -1800,7 +1800,7 @@ UnitIdentity lookupUnit(int unitId)
     return it == ix.byId.end() ? UnitIdentity{} : it->second;
 }
 
-// ---- the party: resolved from data, never a literal table (version_axis.md rule 1) ----
+// ---- the party: resolved from data, never a literal table (the version axis's first rule) ----
 // Sources: `PROBE_PARTY` ids, the loadout, or `PROBE_PARTY_FILE`; deck facts come from `party_deck.tsv`.
 
 const std::vector<PartyDeckMember>& partyDeck()

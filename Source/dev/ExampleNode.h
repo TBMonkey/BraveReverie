@@ -1,4 +1,4 @@
-// ExampleNode -- R9's reference shape (CONVENTIONS.md §2.1): the ax::Node subclass, distilled from
+// ExampleNode -- R9's reference shape: the ax::Node subclass, distilled from
 // the battle screen's command overlay (its recovered geometry is BattleFlickNavi.h's). A shape, not
 // game code: it compiles so the conventions stay exercised; nothing else includes it.
 // What: one sprite placed at a point, plus a one-shot callback fired through a CallFunc.

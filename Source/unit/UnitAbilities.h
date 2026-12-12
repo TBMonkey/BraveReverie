@@ -26,8 +26,8 @@ struct LearnedAbility
 };
 
 // The list the client would build from shipped data alone: the unit's series acquire rows past the
-// lowRare/level gates, minus non-NV rows and rows the client skips itself; menu ordering not modelled
-// (`ability_data.md` §5). Equipment/materia grants not included -- this host has no equip rows (ours).
+// lowRare/level gates, minus non-NV rows and rows the client skips itself; menu ordering not modelled.
+// Equipment/materia grants not included -- this host has no equip rows (ours).
 std::vector<LearnedAbility> unitLearnedAbilities(const UnitView& v);
 
 /** The three ability-def fields `BattleCharacter::setEquipPassive` 0x1c2a9f4 reads: command type (`KosY4a18` ->

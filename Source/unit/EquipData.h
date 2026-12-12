@@ -4,7 +4,7 @@
 // (`UserUnitEquipInfoList`, `TJ9eL80N` -- ids only); the equip view and the stat fold both need all three.
 // The read path explains an unowned id folding to zero: `getUserEquipItemInfo` 0x1dd28c4 resolves through the OWNED
 // list (`getItemInfo` 0x1d90f34) and returns NULL when not owned, so the view draws a blank frame and the fold
-// contributes nothing -- reported, not filled (`unit_equip_display.md` §3). Data: `equip_index.tsv`
+// contributes nothing -- reported, not filled. Data: `equip_index.tsv`
 // (`tools/equip_index.py`) and `tools/host/player_state/`; every fixture is READ, and absence is REPORTED.
 #pragma once
 
@@ -21,7 +21,7 @@ struct EquipItem
     int rarity   = 0;  // `52KBR9qV` EquipmentRarity
     int category = 0;  // `8DZGF4Nn` EquipmentTypeId -- checked against the unit's `yY7U9TsP` when authoring
     // The six FLAT stat additions. The five non-HP tokens are shared with `F_MONSTER_PARTS_MST`; the
-    // ATK/DEF mapping is fixed by the recorded request log's decomposition (`unit_stat_source.md` §3).
+    // ATK/DEF mapping is fixed by the recorded request log's decomposition.
     long long hp = 0, mp = 0, atk = 0, def = 0, mag = 0, spr = 0;
     std::string hitRange;       // `u2I6pR9T`, "min,max" -- carried; its consumer is unread
     std::string elementResist;  // the 8-value arrays

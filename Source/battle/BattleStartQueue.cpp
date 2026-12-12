@@ -333,6 +333,6 @@ int BattleStartQueue::run(BattleState& state, bool block, unsigned seed)
 bool BattleStartQueue::actionReadyAtTurnInit(bool paramActive, bool armed)
 {
     // `if (activeParam == NULL || activeParam[0x4d] != 0) changeState(this, 2, false);` -- the polarity
-    // the audit corrected (`turn_order_re.md` §9.1; §7.17's formula was right, its prose was not).
+    // an AUDIT corrected the prose, not the formula.
     return !paramActive || armed;
 }

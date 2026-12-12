@@ -1,6 +1,6 @@
 // BattleResultFlow -- the result sequence's controller: one model, one form, the page list, the two gates.
 //
-// The client's chain is fixed (`flow.md` §4) with two exceptions, and both live here rather than in a page:
+// The client's chain is fixed, with two exceptions, and both live here rather than in a page:
 // the unit-EXP page self-skips when nothing was gained, and the challenge page is skipped unless an un-earned
 // objective exists. Everything else a form varies -- layouts, rows, page list -- never these two rules.
 #pragma once
@@ -26,7 +26,7 @@ public:
     Model& model() { return _model; }
     const Model& model() const { return _model; }
 
-    /** The client's skip rule for the unit-EXP page: any of EXP, limit EXP or trust above zero (`flow.md` §4). */
+    /** The client's skip rule for the unit-EXP page: any of EXP, limit EXP or trust above zero. */
     bool needsUnitExp() const;
 
     /** The client's gate for the challenge page: a row exists that was not already achieved

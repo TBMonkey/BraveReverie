@@ -1,6 +1,6 @@
 // DevFxPanel -- the A/B viewer: one button per effect runtime, each firing the SAME subject on the same spot.
 // Its own module because the battle UI must not carry a probe affordance, and it is a dev-only departure
-// (`DEPARTURES.md` D-11), not a shipped screen. The schedule, the clock and both emitters are NOT here --
+// (D-11), not a shipped screen. The schedule, the clock and both emitters are NOT here --
 // `BattleEffects` owns them; this file only chooses the arm and calls one `playDevSubject`.
 // OURS entirely: the two buttons, the placement, the subject choice. The client has no such trigger.
 

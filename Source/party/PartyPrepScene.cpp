@@ -386,7 +386,7 @@ void PartyPrepScreen::buildStrip()
 }
 
 // `setLayoutFriendInfo` 0x23694e4 draws these itself -- titles centred, name font 24, rank a BITMAP NUMBER
-// (`0x14` = `common_num20`). Detail: `party_prep.md` §3.
+// (`0x14` = `common_num20`).
 void PartyPrepScreen::drawCompanionLabels()
 {
     if (_page == nullptr)

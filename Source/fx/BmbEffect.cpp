@@ -1,6 +1,6 @@
 // BmbEffect.cpp -- the Axmol adapter for the extracted Bishamon runtime.
-// See BmbEffect.h for the contract; see ../../docs/bmb_axmol_adapter.md for the design and the
-// engine facts it rests on.
+// See BmbEffect.h for the contract. The design and the engine facts it rests on are documented
+// separately, and the adapter deliberately carries no copy of them.
 
 #include "BmbEffect.h"
 

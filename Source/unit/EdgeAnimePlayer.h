@@ -1,7 +1,7 @@
 #pragma once
 
 // EdgeAnimePlayer -- a host player for the game's unit/monster sprite animation, a `[FFBEWW]` format recovered from
-// libgame.so (`docs/analysis/FFBE_EDGEANIME_FORMAT.md`): per unit id, `unit_anime_<id>.png` (atlas),
+// libgame.so: per unit id, `unit_anime_<id>.png` (atlas),
 // `unit_cgg_<id>.csv` (poses), `unit_<action>_cgs_<id>.csv` (frames). Assets are READ-ONLY, by absolute path.
 
 #include "MainScene.h"
@@ -59,7 +59,7 @@ public:
     /**
      * `EdgeAnime::getSize(1)` -- the union bounding box of the ACTIVE CGS sheet, which `getAnimeHeight` 0x1ba99d0
      * returns. Not a cached getter (0x1ee8bb0 takes the sheet from `+0x328` for the key): it walks every part of
-     * every frame. Per-unit AND per-animation (a constant WILL drift), and O(frames × parts); see `unit_display.md`.
+     * every frame. Per-unit AND per-animation (a constant WILL drift), and O(frames × parts).
      */
     ax::Vec2 animeSize() const;
     /** The drawn body's bounds RELATIVE TO THE NODE, in canvas units and already scaled: x = minX*s,
@@ -111,7 +111,7 @@ private:
     int _idx       = 0;
     float _counter = 0;
     int _built     = -1;     // frame index currently instantiated (-1 = none)
-    float _ySign   = -1.0f;  // layout y: see the doc §10.2 -- negated puts the unit upright on screen
+    float _ySign   = -1.0f;  // layout y: negated puts the unit upright on screen
     float _speed   = 1.0f;   // EdgeAnime::setAnimeSlow; 1.0 = authoring rate
     // The death-fade overlay (see the API above) -- applied in `buildFrame`, advanced in `update`.
     float _overlayAlpha = 1.0f;
@@ -132,7 +132,7 @@ private:
 
     // ---- the parse-once caches ---- the same CGG/CGS file is parsed ONCE per process and later players copy the
     // immutable result. `hit` reports which path ran; `PROBE_ANIME_STATS=1` prints the cumulative counters -- the A/B's
-    // metric. The pixels must not move (`unit_display.md` §7: byte-identical captures plus a metric delta).
+    // metric. The pixels must not move (byte-identical captures plus a metric delta).
     static const std::vector<Group>& cachedGroups(const std::string& path, bool& hit);
     static const std::vector<Frame>& cachedFrames(const std::string& path, bool& hit);
 

@@ -1,9 +1,9 @@
 // BattleResultModel -- the settled facts one mission produced, in the client's own shape.
 //
 // The client accumulates ONE array (`MissionResultInfoBase+0x8`) and every result screen draws a projection of
-// it; the same array also fills the battle's end panel and the suspend save (flow.md §3.1). This is that array,
+// it; the same array also fills the battle's end panel and the suspend save. This is that array,
 // its projections and its totals -- no layout name, no page order, no parsing. It is the seam that keeps a
-// retired presentation a FORM rather than a data change (design/battle_results/architecture.md, invariant I3).
+// retired presentation a FORM rather than a data change (invariant I3).
 #pragma once
 
 #include <string>
@@ -38,7 +38,7 @@ struct Payout
     bool isNew = false;    // `isNewUnit` -- the NEW badge, not a different kind
 };
 
-/** One party member's settled gain, the shape the unit-EXP page draws (`flow.md` §5.2). */
+/** One party member's settled gain, the shape the unit-EXP page draws. */
 struct UnitGain
 {
     int unitId = 0;
@@ -77,7 +77,7 @@ public:
     void reset();
 
     /** The mission the result belongs to. `subType` is `MissionMst+0x40`, the field the ending scene switches
-     *  on (`flow.md` §2.1); kept because a form's page list may depend on it. */
+     *  on; kept because a form's page list may depend on it. */
     void setMission(int missionId, int subType, bool repeatRun, bool win);
 
     /** The PARTY that fought, in the deck's own order (the client's `Qic38SuC` rows are in that order too). The reply
@@ -90,7 +90,7 @@ public:
     void addDrop(const battleloot::Drop& drop);
     void
     addPayout(Kind kind, int id, int count, long long amount, const std::string& name, bool isNew = false, int sub = 0);
-    /** A `getRewardItemList` line: a SEPARATE accumulator (`+0xb0`), not a kind on `+0x8` (`flow.md` §11.1). */
+    /** A `getRewardItemList` line: a SEPARATE accumulator (`+0xb0`), not a kind on `+0x8`. */
     void addReward(int kind, int category, long long value, const std::string& name);
     void addUnitGain(const UnitGain& gain);
     void addChallenge(const Challenge& challenge);
@@ -129,7 +129,7 @@ public:
     std::vector<const Payout*> rewards() const;
     std::vector<const Payout*> unitGets() const { return byKind(Kind::Unit); }
 
-    /** The unit-EXP page's gate (`flow.md` §4a): Σ of the per-unit EXP CREDITED (`+0x6f0`), the count of moved
+    /** The unit-EXP page's gate: Σ of the per-unit EXP CREDITED (`+0x6f0`), the count of moved
      *  limit gauges (`+0x728`), the trust delta (`+0x72c`). Zero on all three = nothing to show = the page skips. */
     int partyExpCredited() const;
     int limitChangedCount() const;

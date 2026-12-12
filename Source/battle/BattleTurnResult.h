@@ -5,7 +5,7 @@
 // `x = W - contentW/2`; the total scales to 640 when wider, the chain never; anchor `(1.0, 0.5)` (0x2f3d9b8), start
 // `x = W + contentW`, `MoveBy(0.2, -(contentW+10)) -> DelayTime(1.2) -> ScaleBy(0.2, 0.6)`, z 5, no SE. DMGRANK
 // (event-only) is `DmgRankBattleScene::initTurnResult` 0x2037940 (SS5 motion, 70 frames @ 30 fps) and
-// `enableDispTotalDamage() == 0` (0x2038abc) suppresses the ordinary banner. Record: `battle_ui.md` §1/§1a.
+// `enableDispTotalDamage() == 0` (0x2038abc) suppresses the ordinary banner.
 #pragma once
 
 #include "BattleMokujinData.h"

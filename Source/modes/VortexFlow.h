@@ -3,7 +3,7 @@
 // area), the rows come from the derived `tools/host/vortex_index.tsv`, and the art is flat rectangles. That is
 // deliberate -- the row's own states (lock chains, NEW badge, countdown) are deferred, so a walk compares
 // tab order, row pitch, viewport and scroll instead of comparing art.
-// Path and rows: docs/design/battle_prep/vortex.md. What is placeholder: docs/SCAFFOLDS.md.
+// The flat-rectangle art is placeholder.
 
 #pragma once
 

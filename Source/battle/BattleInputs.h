@@ -1,8 +1,8 @@
 // BattleInputs -- the handover record: everything the battle is handed, each value with where it came from.
 // Why its own module: the save is projected into the host's tables and `BattleState` must not read them itself;
 // one resolver names the source of every input (serve · save · probe) so a fixture can never read as served data.
-// Cites docs/design/battle/data_contract.md §2.5 (the join) and §2.6 (this record's shape); design/game_state/
-// persistence.md (the document is the source, the tables are its projection).
+// The join and this record's shape are the data contract's; the persistence rule is that the document is
+// the source and the tables its projection.
 // Ours, not a client class: the client hands `PlayerParty::entry` live pointers into the save.
 // Not modelled: the carrier `nowHp`/`nowMp` (G7), materia / vision card / beast stat folds (G3, no projected
 // table), the carry list and the item filter (G6), the saved auto/repeat options (the probes stand in).

@@ -1,7 +1,7 @@
 // UiScene -- the layout-screen loader: re-hosts a shipped FFBEWW screen from its layout CSV(s) + the
 // atlases its frames live in. One canonical artifact, no second copy: the EarlyBirdBundleScene probe and
 // the battle screen share it; MainScene.h supplies the Axmol umbrella + AX_PROBE_LINE, so this module is
-// line-agnostic like MainScene.{h,cpp}. Row semantics: docs/analysis/FFBE_LAYOUT_FORMAT.md.
+// line-agnostic like MainScene.{h,cpp}.
 // The two screens are the UI probe and the battle slice. Geometry is NOT modelled here --
 // its three homes are the CSV's authored rect, the `*_offset` anchor/section rows and `rules.tsv`;
 // this file adds state on top, keyed by row name. OURS, not the client's: `backmost`, `hidden`,
@@ -83,7 +83,7 @@ enum class PointerPhase
     Up,
 };
 
-// ---- the UI state manifest (docs/GLOSSARY.md §3-§4, docs/notes/ui_state_manifest.md) ----
+// ---- the UI state manifest ----
 // The STATE half of a layout screen, apart from GEOMETRY (homes: the CSV rect, `*_offset` rows, `rules.tsv`):
 // only a row name crosses. Not just visibility -- `setupDailyLoginIcon` 0x21f023c picks one of six frames.
 enum class GearProperty
@@ -101,7 +101,7 @@ enum class GearProperty
 // also what lets a page override be a partial write of the whole record.
 struct GearValue
 {
-    bool visible = true;  // GearProperty::Visible. Default TRUE is load-bearing: GLOSSARY §4 --
+    bool visible = true;  // GearProperty::Visible. Default TRUE: an ELEMENT has one, a SLOT does not.
     std::string text;     // Frame: a sprite-frame name. Text: the label string.
     float fill = 1.0f;    // Fill: fraction of the row box.
     // Tint: the colour a sprite row takes. White is the untinted default, so a Tint page pair is
@@ -121,7 +121,7 @@ struct Gear
     std::map<std::string, std::optional<GearValue>> pages;  // page -> override; absent = use `base`
     // Provenance as two free strings, not an enum (heterogeneous sources: `libgame.so` address, table +
     // column, reply token): `driver` owns the page, `clears` what returns the row to base -- documentation
-    // only, never read. The 5th column the plan predicted M3 would need (payloads CLEAR on arrival, GLOSSARY §4).
+    // only, never read. Absent is not empty: an empty payload is an instruction to clear.
     const char* driver = "";
     const char* clears = "";
 };
@@ -173,7 +173,7 @@ struct UiLayoutConfig
     bool tapTargets = false;
     // BACKGROUND rows: drawn FIRST so everything else lands on top. The shipped title layout lists its key
     // art LAST (`ffbe_bg`, row 24 of 24) and csv order is the paint order, so a faithful render showed art
-    // and nothing else -- the client does not paint in csv order. A NAMED host choice (`screen_ladder.md`).
+    // and nothing else -- the client does not paint in csv order. A NAMED host choice.
     std::vector<std::string> backmost;
     // The shipped layout is a SUPERSET of a screen's states (battle dialogue, break/raid bars, ...).
     // Rows named here are skipped so a scaffold can show the default state.
@@ -189,7 +189,7 @@ struct UiLayoutConfig
 
     // A pressable control completed a press+release cycle. Screens that own scene-flow wire this to their
     // handler - the host's stand-in for the client's tag dispatch in `touchEnded`
-    // (`GameScene::isTouchButton(tag, ...)` -> that tag's handler). See QUEUE.md.
+    // (`GameScene::isTouchButton(tag, ...)` -> that tag's handler).
     std::function<void(const std::string&)> onActivate;
     // The press's RAW stream, in LOCAL design space, for interaction the row walk does not model; the
     // client's `touch*` handlers always run, so it fires anyway. True = the DOWN phase's claim, so the
@@ -209,11 +209,10 @@ struct UiLayoutConfig
     std::map<std::string, int> numberRows;
 
     // Rows the client draws TWICE: the original plus a BLACK copy at (+1,+1) behind it (the header bar's
-    // `StringLabelList` shadow, notes/ax36_header_labels.md §3).
+    // `StringLabelList` shadow).
     std::vector<std::string> shadowRows;
     // LIST-path rows (`createStringLabelList`): the size goes through `TextManager::adjustFontSize` (`max(size,6)-5`,
-    // 24 draws 19) and align 4/5/6 centres on the ROW BOX's mid-line. Evidence: battle_prep/vortex.md §"The drawn
-    // sizes", ax27_createStringLabelList.md.
+    // 24 draws 19) and align 4/5/6 centres on the ROW BOX's mid-line.
     std::vector<std::string> listPathRows;
     // Rows that are STATE-owned: built (the panel clones need them) then hidden, with one line naming the state
     // that shows them -- declared once, not remembered per screen.
@@ -242,7 +241,7 @@ struct UiLayoutConfig
         bool boxFromRefRow = false;  // the client bound no label row here, so the box IS the refRow's rect
         // With `tightContent` the label is not dimensioned: its box IS the text, so it renders as the game
         // shows (centred), and only here does `createStringLabelScaleToFit` (SHRINK only, 0x1a4805c) do work:
-        // 'Delete Account' 152 px in `Label_delete`'s 88 box -> 0.579; CENTRE-override rejected (../DECISION_LOG.md)
+        // 'Delete Account' 152 px in `Label_delete`'s 88 box -> 0.579; CENTRE-override rejected.
         bool tightContent = false;  // content box = the TEXT (no setDimensions); scale it into the box
     };
     std::map<std::string, LabelSpec> labelSpecs;
@@ -403,7 +402,7 @@ public:
     // Set the activation handler after construction, where a screen needs to capture its own pointer.
     void setOnActivate(std::function<void(const std::string&)> f) { _cfg.onActivate = std::move(f); }
     // The current activation handler, read back so a caller can WRAP it: `MainScene::buildHomeScreen`
-    // intercepts the footer's Home row (the user's hot-compare trigger) and passes every other
+    // intercepts the footer's Home row (the hot-compare trigger) and passes every other
     // row through to the screen's own handler.
     const std::function<void(const std::string&)>& activateHandler() const { return _cfg.onActivate; }
     // The touch walk itself, in DESIGN space, shared by the listener and by the `PROBE_TOUCH` probe so the
@@ -412,7 +411,7 @@ public:
     std::string handleTouchAt(float designX, float designY);
     // `layoutRect` (below): the row's design-space rect, bottom-left origin, y = BOTTOM edge, recorded even
     // when unresolved. `moveRows`: MoveBy(0.1 s, (∓screenWidth,0)) per row, no easing, as the client does
-    // (0x1b42f30/0x1b4344c) -- only EIGHT layers slide (0xf/0x10, 0x1a-0x1c, 0x17-0x19; battle_ui.md §Input).
+    // (0x1b42f30/0x1b4344c) -- only EIGHT layers slide (0xf/0x10, 0x1a-0x1c, 0x17-0x19).
     void moveRows(const std::vector<std::string>& names, float dx, float seconds);
 
     /**
@@ -513,7 +512,7 @@ private:
     std::set<std::string> _deferredPending;  // cfg.deferred rows built hidden, not yet revealed
     // TOUCH BOXES: rows named `*_touch_*area`, carrying no art, dispatched to `cfg.onActivate` instead of
     // being inert. The client's set is rows like `header_touch_rank_area` / `home_unit_explore_touch_area`,
-    // hit-tested with `BaseScene::isTouchObject` and dispatched BY TAG (see QUEUE.md) -- minus code-named buttons.
+    // hit-tested with `BaseScene::isTouchObject` and dispatched BY TAG -- minus code-named buttons.
     std::set<std::string> _touchBoxes;
     // Rows a screen has hidden at runtime (`setRowVisible`). Kept as a set rather than by rewriting `_hit`, so
     // the touch walk's container is never restructured from inside an `onActivate` handler. This is the

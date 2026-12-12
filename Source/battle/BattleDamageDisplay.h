@@ -38,7 +38,7 @@ public:
     /**
      * The label's string: thousands separators. `changeFormatNumberEx` is the client's formatter, its body unread; the
      * evidence is that the comma glyph ships in the four `battle_damage*` fonts and `battle_recover`, NOT in
-     * `battle_chain*`, so a chain font here would drop the separator (MEDIUM). `battle_ui.md` §The hit/damage reaction.
+     * `battle_chain*`, so a chain font here would drop the separator (MEDIUM).
      */
     static std::string format(long long value);
 };

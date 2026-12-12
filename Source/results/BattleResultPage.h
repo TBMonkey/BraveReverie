@@ -1,7 +1,7 @@
 // BattleResultPage -- one result screen, built from the shipped layout through `UiScene`.
 //
-// A page reads the model and its own form and nothing else: no parsing, no totals (design/battle_results/
-// architecture.md, invariants I1/I3). The layout paths come from the form's `PageSpec`, so a different quality
+// A page reads the model and its own form and nothing else: no parsing, no totals (invariants I1 and I3). The
+// layout paths come from the form's `PageSpec`, so a different quality
 // tier or a retired page is a different form row, never a branch here.
 #pragma once
 

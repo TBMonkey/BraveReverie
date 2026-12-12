@@ -80,7 +80,7 @@ int BattleState::buildPlayerParty(const BattleInputs& inputs)
         s.magEquip = in.equipFlat[4];
         s.sprEquip = in.equipFlat[5];
         // The carrier (`setHp(getNowHp())` 0x1c236e4): absent from the record, so the unit enters at FULL total --
-        // the unsynced case, which the client also treats as full (`data_contract.md` §2.5.2, G7).
+        // the unsynced case, which the client also treats as full (G7).
         s.hp    = in.carrierKnown ? std::min(in.nowHp, s.hpMax) : s.hpMax;
         s.mp    = in.carrierKnown ? std::min<long long>(in.nowMp, s.mpMax) : s.mpMax;
         s.acted = in.acted;
@@ -217,8 +217,8 @@ int BattleState::buildEnemyParty(const BattleInputs& inputs, float canvasH)
         s.skills        = spec.skills;
         s.reserveCmd    = 0;
         s.acted         = false;
-        // The group row's `x,y` is the AUTHORED 640x960 TOP-LEFT space (battle_ui.md §The battle's state), the canvas
-        // axmol bottom-left; the party path converts its `unit_dot` rows, the ENEMY path is NOT traced -- FLAGGED.
+        // The group row's `x,y` is the AUTHORED 640x960 TOP-LEFT space; the canvas is
+        // axmol bottom-left. The party path converts its `unit_dot` rows, the ENEMY path is NOT traced -- FLAGGED.
         s.home = ax::Vec2(spec.authoredX, canvasH - spec.authoredY);
         printf(
             "BATTLE: enemy state slot %d part=%d partsNum=%d art=%d '%s' lv=%d HP %lld/%lld MP %d/%d ATK "

@@ -4,7 +4,7 @@
 // `_commonHeight == 0`), so `Label::createWithBMFont` can never load them; the host parses the grammar itself.
 // Client counterpart: `BitmapLabel`/`BitmapLabelEx` (`0x1f2391c`, `0x1f23aec`); `LayoutUtils::createBitmapLabelEx`
 // `0x1a46d9c` (type 9 = `font/unit_num18_outline`) draws the card's values, its width the sum of the advances.
-// Cites `unit_display.md` §6.3 (the geometry that consumes `textWidth()`) and `FFBE_EDGEANIME_FORMAT.md`; the font is a
+// The unit-display geometry consumes `textWidth()`; the EdgeAnime format is the sibling. The font is a
 // READ-ONLY input by absolute path.
 
 #pragma once

@@ -2,8 +2,8 @@
 // The client's equivalent is `BattleCharacter`/`MonsterUnit` over an `EdgeAnime`; `EdgeAnimePlayer` already owns
 // the CGS registry and the after-modes, so this layer only issues the client's switches and holds the reference.
 // Why its own module: the per-slot animation/movement state machine, apart from `BattleTouch` (input) and
-// `BattleEffects` (effect timing). Client rules and evidence: `battle_ui.md` §The MOVE phases (6/7/8, the cover
-// slide, the CGS sets); `mechanics_research/turn_order_re.md` §7-9 for the turn side.
+// `BattleEffects` (effect timing). Client rules: the MOVE phases (6/7/8, the cover slide, the CGS sets);
+// the turn side is the turn-order model's.
 // Staged, and named at each site: the action TRIGGER (S-8), the cover TARGET (`PROBE_COVER_TARGET`), the target
 // RECT, and the erase/fade model. The animation CHOICE stays the client's.
 
@@ -14,7 +14,7 @@
 #include <string>
 #include <vector>
 
-#include "axmol/axmol.h"  // ax::Vec2 -- the actors' move state (home/destination, `battle_ui.md` §The MOVE phases)
+#include "axmol/axmol.h"  // ax::Vec2 -- the actors' move state (home/destination)
 
 class EdgeAnimePlayer;
 
@@ -47,7 +47,7 @@ public:
     }
 
     /** Issue a slot's reserved command. Staged TRIGGER (S-8): the client runs it at turn execution, the host on the
-     *  tile input. Dash/action/return are `battle_ui.md` §The MOVE phases; the pose is chosen at execution by
+     *  tile input. Dash/action/return are MOVE-phase rules; the pose is chosen at execution by
      *  `changeActionAnime` 0x1bba914 (context unverified), so the host picks by RESERVED COMMAND and says so. */
     void issue(int slot, int reserveCmd, bool autoBattle = false);
     /** `PlayerParty::changeWinAnime` 0x1ae82fc -> `BattleUnit::initWinAnime` 0x1bc5174: every party unit plays
@@ -99,7 +99,7 @@ public:
     int bossDeadState() const { return _bossDeadState; }
     /** Fired when an issued action's CGS starts (phase 7) for the effect layer: the record's placement code picks the
      *  CASTER's or the TARGET's rect (Rain's LB anchors to the enemy). Every side is carried: the player's path
-     *  defaults to enemy slot 1, the enemy's takes the slot its AI chose. See `battle_ui.md` §The MOVE phases. */
+     *  defaults to enemy slot 1, the enemy's takes the slot its AI chose. */
     std::function<void(bool casterIsEnemy,
                        int casterSlot,
                        long long skillId,
@@ -132,7 +132,7 @@ public:
     void tick(float dt, bool hitsPending = false);
     /** A guard's effect: group 9000170 on its own rect (`initAction` case 1, 0x1bbbbc8). */
     std::function<void(int slot, bool isEnemy, const ax::Rect& rect)> onGuardEffect;
-    /** `(enemySide, slot) -> hits still scheduled for that unit` -- the operator's "the enemy is pinned while hits
+    /** `(enemySide, slot) -> hits still scheduled for that unit` -- the reported "the enemy is pinned while hits
      *  occur, then it fades". Unset = no pin (a build without the effect layer). */
     using PendingForFn = std::function<int(bool enemy, int slot)>;
     void setPendingHitsFor(PendingForFn fn);
@@ -176,7 +176,7 @@ private:
         int slot               = 0;
         EdgeAnimePlayer* anime = nullptr;
         std::string name;
-        // The move state (`battle_ui.md` §The MOVE phases). `home` is one field used by two recovered mechanisms whose
+        // The move state. `home` is one field used by two recovered mechanisms whose
         // client pairs are DIFFERENT: the move code reads `+0x31c/+0x320`, `setVibe`'s return target reads
         // `+0x324/+0x328` (0x1bd1bc0). They agree for our fixture units; a divergence is unmeasured (host conflates).
         ax::Vec2 home{0.0f, 0.0f};          // the registration (feet) position

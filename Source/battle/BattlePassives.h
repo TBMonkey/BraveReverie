@@ -152,8 +152,8 @@ public:
     int elementDmgUpPer(int slot, bool magic) const;    // lists 91 (skill) / 93 (magic)
     int elementDmgDownPer(int slot, bool magic) const;  // lists 92 (skill) / 94 (magic)
 
-    // Coefficient gate, `checkEnableCoefficientUp` 0x1b45aac, read whole -- records: `notes/battle_status.md`;
-    // `battle_ui.md` §THE MODIFIER SOURCES. `L0/L1/L2` = `strParam(0/1/2)` on `&`; `T1` skill id (LB only), `L2`
+    // Coefficient gate, `checkEnableCoefficientUp` 0x1b45aac, read whole.
+    // `L0/L1/L2` = `strParam(0/1/2)` on `&`; `T1` skill id (LB only), `L2`
     // process type, else all three strings "0"; `L1` (attack type) is not evaluable, so the caller passes a false.
     static bool coeffGateOk(const BattlePassiveParam& p,
                             int skillId,

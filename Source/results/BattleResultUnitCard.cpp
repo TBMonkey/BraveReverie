@@ -1,5 +1,5 @@
-// BattleResultUnitCard -- the card's mode chain and its handlers, transcribed from `MissionResultUnitInfo`.
-// The state table, the field offsets and the refuted readings are in docs/design/battle_results/flow.md §5.2.
+// BattleResultUnitCard -- the card's mode chain and its handlers, transcribed from `MissionResultUnitInfo`;
+// the refuted readings live in the design notes the header names, so a wrong one is not re-tried.
 // Our own input differences (per-level stats, the missing learn-chip bg, no affinity object) are in the header.
 #include "results/BattleResultUnitCard.h"
 

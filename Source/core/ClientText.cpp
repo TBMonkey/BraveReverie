@@ -142,7 +142,7 @@ const std::string& defaultFontPath()
             if (*e)
                 return std::string(e);
         // VENDORED, not read from the emulator: the reference device's own `Roboto-Regular.ttf` (sha256 f10a4d95..),
-        // dumped by the recipe in `text_rendering.md` §19. Resolved, because the resource root is cwd-dependent.
+        // dumped from `/system/fonts/` with `debugfs`. Resolved, since the resource root is cwd-dependent.
         const std::string resolved = contentBesideSource("fonts/Roboto-Regular.ttf");
         return resolved.empty() ? std::string("fonts/Roboto-Regular.ttf") : resolved;
     }();
@@ -153,8 +153,8 @@ int supersample()
 {
     static const int ss = []() -> int {
         const char* env = std::getenv("PROBE_SS");
-        // DEFAULT 2, by the user's ruling: face/size/metrics stay evidence-derived, the RASTERISATION is ours
-        // (DEPARTURES §2). `PROBE_SS=1` restores the plain one-pixel render; 3-4 are smoother still.
+        // DEFAULT 2: face/size/metrics stay evidence-derived, the RASTERISATION is ours
+        // (DEPARTURES 2). `PROBE_SS=1` restores the plain one-pixel render; 3-4 are smoother still.
         const int v = (env != nullptr && *env != 0) ? std::atoi(env) : 2;
         return v < 1 ? 1 : (v > 4 ? 4 : v);
     }();

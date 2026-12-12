@@ -3,9 +3,9 @@
 // play state or the SS5 player, so neither is here. Named after the client on purpose: it builds this screen in
 // `HomeScene` (id 100 of the 255 rows in ../../../docs/analysis/FFBE_SCENE_REGISTRY.csv) through a base-class
 // `setFooterLayout` footer, so a recovered rule is findable here by the same name and a divergence shows by grepping
-// one string both sides, where an invented abstraction has no handle (DEPARTURES.md U-1's `Ss5RowAnchor`). composition
-// (home_screen.md): an OUTER layout + ten anchored blocks + footer + header, `sections` because rows anchor to rows; a
-// CSV is necessary but NOT sufficient -- read ../../docs/analysis/FFBE_UI_COMPOSITION_MODEL.md before placing any row.
+// one string both sides, where an invented abstraction has no handle (U-1's `Ss5RowAnchor`).
+// Composition: an OUTER layout + ten anchored blocks + footer + header, `sections` because rows anchor to rows; a
+// CSV is necessary but NOT sufficient -- placing a row is a composition question, not a CSV lookup.
 
 #include "HomeScene.h"
 #include "core/Log.h"
@@ -41,7 +41,7 @@ using namespace ax;  // as MainScene.cpp:29 -- the extracted code names ax:: typ
 // graphic are registered under this one name (the client's HomeMainMenuIcon owns both).
 const char* const kHomeVortexTileHit = "home_tile_sp_dungeon";
 
-// ---- home screen (id 100): outer + ten anchored blocks (§7) ----
+// ---- home screen (id 100): outer + ten anchored blocks ----
 // `setLayout` 0x1e49e34, 0x1e49e64; `layout_home_icons.csv` 0x1e4a014->0x2f50a80, `mypage_world1.png`.
 static std::string thousandsSep(long long v)
 {
@@ -70,8 +70,8 @@ std::map<std::string, std::string> headerPlayerTexts()
     return t;
 }
 
-// ---- the state manifest (GLOSSARY §3; driver values from sources, `CONVENTIONS.md` §2.2) ----
-// `PROBE_MODE=home`, `rules.tsv`, 0x1f9fe5c, `home_screen_payloads.md`, `gamesetting_payload_tree.md`
+// ---- the state manifest (GLOSSARY 3; driver values are read from the two payload trees, not authored) ----
+// `PROBE_MODE=home`, `rules.tsv`, 0x1f9fe5c
 static const char* kIconMstFile     = "mst_decoded/F_HOME_SCREEN_ICON_MST.ndjson";  // logical
 static const char* kFunctionMstFile = "mst_decoded/F_FUNCTION_MST.ndjson";          // logical
 
@@ -93,7 +93,7 @@ static bool flatValueIn(const std::string& text, const std::string& key, std::st
 }
 
 // `F_HOME_SCREEN_ICON_MST` as slot key -> layout number, and the row that number names: `QvqubbO7` is both slot id and
-// layout number, so the row is `"home_icon_" + QvqubbO7` (F1 §2); layout 0 is "no row at all" -- five of 21 slots.
+// layout number, so the row is `"home_icon_" + QvqubbO7` (F1); layout 0 is "no row at all" -- five of 21 slots.
 static std::map<std::string, std::string> homeIconSlotRows()
 {
     std::ifstream f(res::path(kIconMstFile), std::ios::binary);
@@ -109,7 +109,7 @@ static std::map<std::string, std::string> homeIconSlotRows()
     return out;
 }
 
-// `FunctionMstList::isValid(token)` as the shipped table answers it: the row exists AND `5U0bAqgR` is "1"; F1 §3.1
+// `FunctionMstList::isValid(token)` as the shipped table answers it: the row exists AND `5U0bAqgR` is "1"; F1
 // shows the four `FUNCTION_*` conjuncts the icon gates read are all "1", so the SECOND condition decides those gates.
 static bool functionValid(const std::string& token)
 {
@@ -124,7 +124,7 @@ static bool functionValid(const std::string& token)
     return false;
 }
 
-// `EventBadgeInfo` record: `KEY:f1:frame:f3:f4:f5`, one per badge key, comma-separated (F2 §3.3); `isDisp` = f[3] AND
+// `EventBadgeInfo` record: `KEY:f1:frame:f3:f4:f5`, one per badge key, comma-separated (F2); `isDisp` = f[3] AND
 // f[4] set; `getIconName` = f[2] if that frame exists; "set" = non-empty and not "0" (we hold no disassembly of it).
 struct EventBadge
 {
@@ -159,7 +159,7 @@ static std::map<std::string, EventBadge> parseBadgeRecord(const std::string& rec
 }
 
 // The four Main-bar tiles, built always (`setArenaIcon` 0x1e53bac, `setWorldIcon` 0x1e54014, `setGateIcon` 0x1e542bc,
-// `setEquipGrowIcon` 0x1e547b8); frame from the badge key else blank, never for `HOME_MAINMENU_WORLD_ICON` (F4 §2).
+// `setEquipGrowIcon` 0x1e547b8); frame from the badge key else blank, never for `HOME_MAINMENU_WORLD_ICON` (F4).
 struct MainBarTile
 {
     const char* row;             // the tile ICON row -- the sprite `GameSprite::setMask()` applies to
@@ -280,7 +280,7 @@ static Gear shownOnPage(const char* row, const char* controller, const char* pag
     return g;
 }
 
-// ---- M2: the rows no 9.0.0 path names (`ax36_home_builder_map.md` §C, F3 §B) ----
+// ---- M2: the rows no 9.0.0 path names (F3, group B) ----
 // `legacy` 73 (a CURRENT row does the job, counterpart named), `never built` 4 (nothing does), `unknown` 2.
 static const char* const kLegacyRows[] = {
     // outer (35)
@@ -368,12 +368,12 @@ static const char* const kLegacyRows[] = {
     "home_bottom_parts_mail_icon",              // -> home_icon_103
     "home_bottom_parts_mail_badge",             // -> home_icon_103 (its count art)
 };
-// `never built` -- 4: no 9.0.0 path names them and no current row does that job: two pure hit areas (F3 §C) and one
-// debug row (`header_debug_menu_area`, `cfg.hidden`); `home_tfa_icon` moved OUT of legacy -- F1's slot 18 is layout 0.
+// `never built` -- 4: no 9.0.0 path names them and no current row does that job: two pure hit areas (F3,
+// group C) and one debug row (`header_debug_menu_area`, `cfg.hidden`); `home_tfa_icon` moved OUT (F1's 18 is layout 0).
 static const char* const kNeverBuiltRows[] = {"home_bg_clip_area", "home_banner_touch", "header_debug_menu_area",
                                               "home_tfa_icon"};
-// `unknown` -- 2: §C names them unreferenced and nothing we hold identifies a 9.0.0 counterpart, so the answer is "we
-// do not know", not a guess; both are §C's own hit areas, in its "older naming" sentence -- demoted, not resolved.
+// `unknown` -- 2: named unreferenced, and nothing we hold identifies a 9.0.0 counterpart, so the answer is "we
+// do not know", not a guess; both are its own hit areas, in its "older naming" sentence -- demoted, not resolved.
 static const char* const kUnknownRows[] = {
     "home_info_message",
     "home_rotate_area",
@@ -394,7 +394,7 @@ static void buildHomeState(UiLayoutConfig& cfg)
     const std::string expdFlag = ps.str("GameSetting", "P_GS_FEATURE_EXPEDITION");
     const auto slotRows        = homeIconSlotRows();
     // The bool tail of every `P_GS_FEATURE_*` handler is `cmp w0,#0; cset ne` (F5): "1"/"true"/"2" enable, only "0"
-    // disables; a key never SET is a third state, absent != empty (GLOSSARY §4), reported not read as off.
+    // disables; a key never SET is a third state, absent != empty (GLOSSARY 4), reported not read as off.
     const bool expeditionOn = haveExpd && expdFlag != "0";
     // `GateUtil::getInSessionMissionMst(2)` / `(6)`: the in-session mission state the Vortex orb and Arms tile read; no
     // mission model here, so the honest value is ABSENT -- reported below and keyed off by name, never invented.
@@ -459,7 +459,7 @@ static void buildHomeState(UiLayoutConfig& cfg)
             g.row        = row;
             g.property   = GearProperty::Visible;
             g.controller = name;
-            g.base       = GearValue{false, "", 1.0f};  // a SLOT's default is ABSENT (GLOSSARY §4)
+            g.base       = GearValue{false, "", 1.0f};  // a SLOT's default is ABSENT (GLOSSARY 4)
             g.pages      = {{"true", GearValue{true, "", 1.0f}}};
             g.driver     = driver;
             g.clears     = clears;
@@ -623,7 +623,7 @@ static void buildHomeState(UiLayoutConfig& cfg)
             "a served panel-quest schedule with an active new quest");
 
     // The client builds ONE set (`setOrnamentVisionCard`/`setNoneOrnamentVisionCard`); we built both. Page =
-    // `UserVisionCardInfo.tsv`; rows PLAIN (0x1e55f88); BGM rows (`ax36_home_builder_map.md` §ornament_vc).
+    // `UserVisionCardInfo.tsv`; rows PLAIN (0x1e55f88); BGM rows (group ornament_vc).
     {
         StateAxis c;
         c.name  = "ornament_vc_equipped";
@@ -707,7 +707,7 @@ static void buildHomeState(UiLayoutConfig& cfg)
     }
 
     // `DAILY LOGIN` (slot 6 -> `home_icon_3`) has NO visibility gate: `setupDailyLoginIcon` 0x21f023c picks one of six
-    // FRAMES from three flags (F1 §3.0 has the names, not the conditions), so only the default page is selectable.
+    // FRAMES from three flags (F1 gives the names, not the conditions), so only the default page is selectable.
     {
         StateAxis c;
         c.name  = "daily_login_frame";
@@ -729,7 +729,7 @@ static void buildHomeState(UiLayoutConfig& cfg)
     }
 
     // 9 -> `home_icon_103`: `mypage_icon_mail1.png` vs `mypage_icon_expedition1.png`; 0x21f0374, 0x2f9b40b, 0x2f9b428,
-    // 0x21f1260, 0x21efda0, 0x21ece78, 0x21ecf40, 0x21efe10, 0x1e48de0, 0x1e57ecc `notes/ax73_audit_fixes.md` §2.
+    // 0x21f1260, 0x21efda0, 0x21ece78, 0x21ecf40, 0x21efe10, 0x1e48de0, 0x1e57ecc, all audited.
     {
         StateAxis c;
         c.name  = "mail_slot_frame";
@@ -752,7 +752,7 @@ static void buildHomeState(UiLayoutConfig& cfg)
     }
 
     // `layout_home_icons.csv`'s frame column is a permuted placeholder; the client writes each frame itself
-    // (`createSpriteIcon` 0x21ef954); `APK_emulator_work/docs/notes/home_screen_icons.md` §3.
+    // (`createSpriteIcon` 0x21ef954), audited.
     {
         StateAxis c;
         c.name  = "home_icon_frame";
@@ -888,7 +888,7 @@ static void resolveBadgePages(UiScene* ui, const UiStateManifest& state, const c
 }
 
 // `setBattleBgEffect` 0x1b30be8 / `addPlayer` 0x1ee6a54: FILE # CELLMAP, PACK/ANIME, LAYER_OFFSET[, Y_OFFSET],
-// `&`-joined; `addResource` once, one player per layer; Y_OFFSET adds to y, not a frame (`queue_detail.md`).
+// `&`-joined; `addResource` once, one player per layer; Y_OFFSET adds to y, not a frame.
 
 static void startBattleBgLayers(UiScene* ui, const std::string& spec)
 {
@@ -987,11 +987,11 @@ UiScene* makeHomeUi()
     UiLayoutConfig cfg;
     cfg.tag = "PROBE_HOME";
     // `PROBE_HOME_PART`=<substring of a csv name> renders ONE part of the hub alone (`cfg.onlyCsv`); with 11 layouts +
-    // footer + header, "which layout drew that?" is otherwise a guess. The part list is in docs/home_screen.md.
+    // footer + header, "which layout drew that?" is otherwise a guess.
     if (const char* part = std::getenv("PROBE_HOME_PART"))
         cfg.onlyCsv = part;
     // `PROBE_HOME_ROW`=<row>[,<row>...] renders ONLY the named row(s), the row-level counterpart of `PROBE_HOME_PART`:
-    // command form, match rule and use are in docs/home_screen.md §1.2; the mechanism is `cfg.onlyRow`.
+    // the mechanism is `cfg.onlyRow`, and its match rule is the row name itself.
     if (const char* rows = std::getenv("PROBE_HOME_ROW"))
     {
         std::string item;
@@ -1030,7 +1030,7 @@ UiScene* makeHomeUi()
                     {cfg.csvs[8], "home_raid_orb_offset"},     {cfg.csvs[9], "home_slotminigame_icon_offset"},
                     {cfg.csvs[10], "home_panelquest_offset"}};
     // The header's font global (`UIHeader::LABEL_FONT_NAME`) is WRITTEN from `LocalizationManager::getDefaultFont()`
-    // 0x1638f2c; header pixels are Roboto -- `ClientText::defaultFontPath()`, `text_rendering.md` §18.
+    // 0x1638f2c; header pixels are Roboto -- `ClientText::defaultFontPath()`.
     cfg.fontPath = ClientText::defaultFontPath();
     // Frames are split across versioned DELTA atlases plus `home.plist`; these carry a name the layouts reference. The
     // base `mypage_*` frames are absent from EVERY dump -> unresolved and reported, never substituted.
@@ -1050,7 +1050,7 @@ UiScene* makeHomeUi()
         // World badge art is a plain file at `en/campaign_ui/Ver5_campaign_ui/`.
         res::dir("cpk_extract/en/campaign_ui/Ver5_campaign_ui") + "/"};
     // Footer labels are BAKED INTO the art: the EN overlay must lead (first-wins) or the bar shows JP; quoted in
-    // ../../docs/home_screen.md, not inline (a non-ASCII glyph breaks clang-format's columns).
+    // not inline: a non-ASCII glyph breaks clang-format's columns.
     cfg.atlases = {{"mypage_ext3.plist", "mypage_ext3.png"},
                    {"mypage_ext2.plist", "mypage_ext2.png"},
                    {"mypage.plist", "mypage.png"},
@@ -1145,7 +1145,7 @@ UiScene* makeHomeUi()
     cfg.hidden.push_back("*_resolution_1024");
     cfg.hidden.push_back("*_resolution_1136");
     // `UiScene` binds `<X>_touch_effect` (0x209baac, false from `touchEnded` 0x1e50454): do NOT hide them;
-    // `common3.plist`/`header.plist`; outer dead family load-hidden (`design/home_elements.md` §3).
+    // `common3.plist`/`header.plist`; outer dead family load-hidden.
     for (const char* r : {"home_btn_*",  // arena/world/gate/clsm/craft/expedition/beast + the exclamationmark
                           "home_clsm_orb*",
                           "home_arena_orb*",
@@ -1212,12 +1212,12 @@ UiScene* makeHomeUi()
     cfg.texts["header_stamina_time_caption"] = uiText("HEADER_UI_STAMINA_REST_CAPTION");
     cfg.texts["header_lv_up_rest_caption"]   = uiText("HEADER_UI_RANK_REST_CAPTION");
     // `header_stamina_time_label`: literal "59:59" (0x2f84ecf), replaced per frame from `actionRestTime` (0x209b068);
-    // the countdown is the residual (QUEUE.md).
+    // the countdown is the residual.
     cfg.texts["header_stamina_time_label"] = "59:59";
     // `header_lv_up_rest_label` is `changeFormatNumber(GameUtils::getRestUserExp())` -- a number this host has no
     // source for yet, so the row stays hidden rather than showing a fabricated figure or the row-name placeholder.
     cfg.texts["header_lv_up_rest_label"] = "";
-    // From live save state (`docs/design/home_walk.md` §11, `setMainMenuBackInfoLayout` 0x1e533e4); our stand-in is
+    // From live save state (`setMainMenuBackInfoLayout` 0x1e533e4); our stand-in is
     // `party_fixture.txt` via `unit_index.tsv`, and rows we cannot feed are empty (`cfg.texts`), never invented.
     {
         const auto party = resolveParty(5, -1);
@@ -1308,7 +1308,7 @@ UiScene* makeHomeUi()
     for (const auto& s : kEventStrips)
         cfg.rowFadeIn[s.row] = 0.0f;
     // `createStringLabelList`; colour from the palette at `0x3a828b0` -> `0x3a828c5` (RANK green, NRG cyan); sizes
-    // via `LayoutCache::getFontSize()`, except the two measured captions (`text_rendering.md` §18: ink 40x11/30).
+    // via `LayoutCache::getFontSize()`, except the two measured captions (ink 40x11/30).
     const int captionSize = std::atoi(envStr("PROBE_HEADER_CAPTION_SIZE", "16").c_str());
     {
         // Green (153,255,153): the rank caption alone.
@@ -1365,7 +1365,7 @@ UiScene* makeHomeUi()
     else
         cfg.hidden.push_back("header_dia_shrink_label");
     // The header bar draws every line twice (black at (+1,+1) behind the white) unless the language is Chinese;
-    // English is not gated. `../docs/notes/ax36_header_labels.md` §3.
+    // English is not gated.
     cfg.shadowRows = {"header_lv_caption",
                       "header_lv_num",
                       "header_stamina_caption",

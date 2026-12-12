@@ -248,7 +248,7 @@ std::vector<LearnedAbility> unitLearnedAbilities(const UnitView& v)
         return out;
 
     const auto& defs = defTable();
-    // The acquire clause (ability_data.md §1.1): rarity > getFirstGetRarity (the save's first-got form) skips a
+    // The acquire clause: rarity > getFirstGetRarity (the save's first-got form) skips a
     // below-rarity row's gate (`0x1a5e03c`, `0x1a5e050 b.ne` -> `0x1a5e06c`); save field unread, `Z06cK4Qi`-inert.
     const UnitIdentity firstGetRow = v.inst.firstGetUnitId > 0 ? lookupUnit(v.inst.firstGetUnitId) : UnitIdentity{};
     const int firstGetRarity       = firstGetRow.found ? firstGetRow.rarity : v.master.rarity;

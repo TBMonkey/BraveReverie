@@ -1,5 +1,5 @@
 // BattleTurn.h -- the turn machine's shell: the seed (which side starts) and the alternation, made observable. The
-// client's sequence (`turn_order_re.md` §7.11-7.13, §9/§9.1): SEED `initBattle` 0x1b0ae60 sets both counters
+// client's sequence: SEED `initBattle` 0x1b0ae60 sets both counters
 // (`initTurnCnt` 0x1b0af20), vcall 0x778 `setStartTurn` 0x1af91a0 = `setNowTurn(1)` (player first), then vcall 0x738
 // `isTakenUnawares` 0x1af9f24 = (scene vcall 0x948 OR `+0x85`) AND NOT `isDisableUnawares` -- true sets `+0x100 = 2`;
 // the flag is AUTHORED data (no client artifact), so it is an argument. ALTERNATION `getNextTurn` 0x1b050c0 is

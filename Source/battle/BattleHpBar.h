@@ -4,7 +4,7 @@
 #include "MainScene.h"     // the Axmol umbrella + the AX_PROBE_LINE selection (the project convention)
 
 // BattleHpBar -- the enemy's HP bar: four atlas sprites, not a layout row (`createEnemyHpBar` `0x1b02284`).
-// Own module (code-built; `battle_enemy_hp_gauge.png` is only the frame); rules per `battle_ui.md` §The enemy's HP bar;
+// Own module (code-built; `battle_enemy_hp_gauge.png` is only the frame); rules per the enemy's HP bar;
 // not modelled: the raid variant. Ours: the widget, the label's `Vec2::ANCHOR_MIDDLE` (0x39821f0) placement.
 class BattleHpBar : public ax::Node
 {

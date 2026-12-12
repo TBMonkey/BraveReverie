@@ -42,7 +42,7 @@ Candidates candidatesForPart(int partId, const std::string& path);
 /** Roll the pools: each row drops when `getRandom(1,100) <= rate`, once per row. Returns the settled list. */
 std::vector<Drop> roll(const Candidates& c);
 
-/** APK's authored `{common 30, rare 8, unique 3}` -- one place, `DEPARTURES.md` U-10. */
+/** APK's authored `{common 30, rare 8, unique 3}` -- one place, U-10. */
 struct RateDefaults
 {
     int common = 30;

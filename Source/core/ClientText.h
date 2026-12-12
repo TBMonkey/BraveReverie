@@ -5,7 +5,7 @@
 // 18 renders at 13), then `sgTagString::autoScaleMaxHeight` 0x19d2dbc steps the size down while the label exceeds the
 // cell's own layout-CSV box (`magic_name` 184x22, `magic_text` 184x54). Text also WRAPS ON WORDS
 // (`setAutoKaigyouFlg(true)`), which is why axmol must not break inside a word.
-// Face and evidence: `docs/analysis/FFBE_UI_COMPOSITION_MODEL.md` §Fonts; `text_rendering.md`. Ours: supersampling.
+// The face is the client's and the evidence behind it is recorded; ours is the supersampling.
 
 #pragma once
 
@@ -16,7 +16,7 @@
 namespace ClientText
 {
 // The face of the drawn labels on every screen measured: ROBOTO, the reference device's own file, VENDORED at
-// `Content/fonts/Roboto-Regular.ttf` (recipe + sha256 in `text_rendering.md` §19). The client opens no font by path;
+// `Content/fonts/Roboto-Regular.ttf`, its sha256 stated beside the loader below. The client opens no font by path;
 // `StringLabel::init` 0x1f27f14 ends in `Label::initWithTTF` with the locale default. `PROBE_FONT=<path>` overrides.
 const std::string& defaultFontPath();
 

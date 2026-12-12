@@ -488,7 +488,7 @@ ResolvedBattle resolveBattle(int mission, int phase, unsigned seed)
     }
 
     // One unit per visible GROUP SLOT; a slot may repeat a monster, so the old "one unit per PARTS row" rule is
-    // withdrawn -- it would over-spawn a multi-part monster. Evidence and the served group: `enemy_ai.md` §22.13.
+    // withdrawn -- it would over-spawn a multi-part monster.
     for (const BattleGroupRow& m : members)
     {
         std::vector<const BattlePartsRow*> prs;

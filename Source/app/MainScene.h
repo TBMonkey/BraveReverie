@@ -1,7 +1,7 @@
-// The acceptance probe (../../docs/acceptance.md): it replaces the Axmol template's MainScene, and the effect is
+// The acceptance probe: it replaces the Axmol template's MainScene, and the effect is
 // REFERENCED by absolute path from the Effekseer workspace -- never copied in (one canonical artifact).
-// One source, two lines (tools/README.md: "the probe source is shared; only the scaffold and the build tree
-// differ"). They differ in exactly two places, both absorbed here: the umbrella header (`axmol/axmol.h` vs
+// One source, two lines ("the probe source is shared; only the scaffold and the build tree differ"). They
+// differ in exactly two places, both absorbed here: the umbrella header (`axmol/axmol.h` vs
 // `cocos2d.h`; `EffekseerAxmol.h` vs `EffekseerForCocos2d-x.h`) and `Scene::visit`'s first parameter (3.x a
 // `SceneRenderState`, 2.x a `Renderer*`). The namespace is `ax` on both -- 2.x aliases `cocos2d`, core/cocos2d.h:57
 // -- as are `_director`, `setStatsDisplay` and `utils::captureScreen` (core/base/Director.h, core/base/Utils.h).
@@ -28,7 +28,7 @@
 // 3.x = Effekseer 1.80.6, `SupportBinaryVersion = Version18` (1810).
 #        define AX_PROBE_EFFECT_MAX_VERSION 1810
 #        define AX_PROBE_LINE_STR           "3"
-// Human-readable runtime identity, for the probe's diagnostics (acceptance.md).
+// Human-readable runtime identity, for the probe's diagnostics.
 #        define AX_PROBE_EFFEKSEER "1.80.6"
 using AxRenderArg = const ax::SceneRenderState&;
 #    endif
@@ -82,8 +82,8 @@ public:
     // so `live_run.sh resultpage` finishes where the game does instead of parking on the results screen.
     void endResultSequence() { _pendingVortexExit = true; }
 
-    // `axmol new -m 2d` adds this override; our screens are built and measured in the 640x1136 design space
-    // (`docs/resolution.md`), which is ORTHOGRAPHIC -- not decoration.
+    // `axmol new -m 2d` adds this override; our screens are built and measured in the 640x1136 design space,
+    // which is ORTHOGRAPHIC -- not decoration.
     ax::CameraMode getDefaultCameraMode() const override { return ax::CameraMode::Ortho; }
 
     bool init() override;
@@ -105,7 +105,7 @@ public:
     // behaviour -- and it is NOT in `makeHomeUi()`, whose rebuild would leave `_ui` dangling and the knobs stranded.
     UiScene* buildHomeScreen();
 
-    // ---- the authored title's own actions (DEPARTURES.md D-6) ----
+    // ---- the authored title's own actions (D-6) ----
     // On MainScene, not TitleFormat, because they need the SE bank (a static in MainScene.cpp) and the scene: the
     // caller is the FREE `makeTitleUi()`, and `_ui` must be set so PROBE_TOUCH / PROBE_UI_ACT can drive the screen.
     void titleInstall(UiScene* ui);
@@ -256,7 +256,7 @@ private:
     // The counter's category is derived from this, NOT from an effect record's damage-entry type.
     int _actionAttackType       = 1;
     bool _actionAttackTypeKnown = true;
-    int _auxActionType = 0;  // the issuing command (0 attack · … · 6 limit), for `ReceivedDamageInfo::getActionType()`
+    int _auxActionType     = 0;  // the issuing command (0 attack .. 6 limit), for `ReceivedDamageInfo::getActionType()`
     bool _auxCasterEnemy   = false;
     int _skillBannerFrames = 0;
     void showSkillBanner(const std::string& text, bool enemy);

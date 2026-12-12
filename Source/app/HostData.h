@@ -5,7 +5,7 @@
 // that exists in one .cpp; `applyPlayerState` alone stays file-internal. `validate()` is out of line instead: it
 // resolves table paths, and the harnesses compile this header with no provider. Ours by rule: fixtures are READ and
 // an absence REPORTED, authored values CHECKED against the recovered MST tables, a class's state keyed by the
-// client's OWN getter names. Not here: the field map, the wire keys, the local state -- FFBE_SERVER_CONTRACT.md §2.3
+// client's OWN getter names. Not here: the field map, the wire keys, the local state.
 
 #pragma once
 
@@ -47,7 +47,7 @@ int needLimitBurstExpByUnitId(int unitId, int lbLv);
 bool loadKvFile(const std::string& path, std::map<std::string, std::string>& out);
 // A LIST class (`UserUnitInfoList`): one row per identity value -- the first column is the key,
 // the header row (`#`-prefixed) names the rest. Returns the rows read; `out` is cleared first. The
-// second storage shape in `player_state/`; `README.md` predicted it and `UserUnitInfo.tsv` is the first.
+// second storage shape in `player_state/`; `UserUnitInfo.tsv` is the first.
 long long loadRowTable(const std::string& path, std::map<long long, std::map<std::string, std::string>>& out);
 // Ranges over an `extern` INCOMPLETE array is not allowed, and only `PlayerState::load()` uses this,
 // so it is a header-local constant rather than an exported symbol.
@@ -150,7 +150,7 @@ StoryEventRow storyEventRow(long long storyEventId);
 std::string resolveBgmOgg(const std::string& acbFileName);
 
 // An item/ability icon is a loose file in a version-scoped pack: every `common_lang/item/Ver<N>_item*_common*`
-// pack is searched newest-first (`docs/version_axis.md`), first hit wins. The icons are DISJOINT BY SERIES
+// pack is searched newest-first, first hit wins. The icons are DISJOINT BY SERIES
 // (low numbers in `Ver12_item1_common_tutorial`, 100+ in `Ver167_item1_common`): one pack loses art; "" reports.
 std::string resolveItemFile(const std::string& fileName);
 
@@ -159,13 +159,13 @@ std::string resolveItemFile(const std::string& fileName);
 std::string itemIconPath(int itemId);
 
 // A monster's art is a loose triple in a version-scoped pack (anime png + cgg + cgs csv): every
-// `common_lang/monster/Ver<N>_monster*` pack, newest vintage first (`docs/version_axis.md`), the first with
+// `common_lang/monster/Ver<N>_monster*` pack, newest vintage first, the first with
 // `monster_anime_<artId>.png` wins -- each id lives in ONE pack; `PROBE_MONSTER_ROOT` overrides, "" reports.
 std::string resolveMonsterArtDir(int artId);
 
 // ---- the client's effect row: the id -> asset + scale join the battle wiring needs ----
 // `GameUtils::playEffect` (0x19f2b48) branches on `type` (1 = EdgeAnime triple, else Bishamon `.bmb`), divides
-// `scale` by 100, reads `params` as a filename plus up to three angles (`effect_invocation.md` §6.1); `PROBE_FX_ID`.
+// `scale` by 100, reads `params` as a filename plus up to three angles; `PROBE_FX_ID`.
 struct EffectRow
 {
     bool found   = false;
@@ -183,7 +183,7 @@ EffectRow effectRow(long long effectId);
 // file is missing -- the caller reports which, never substituting; `row` receives the read, including a miss.
 std::string resolveEffectAsset(long long effectId, EffectRow* row);
 
-// ---- the reader layer moved to `ClientData.h`/`ClientData.cpp` (`enemy_ai.md`, `parseObject` 0x1cd12d4) ----
+// ---- the reader layer moved to `ClientData.h`/`ClientData.cpp` (`parseObject` 0x1cd12d4) ----
 // The per-skill record, its parsers and every arm reader live there, engine-free, so the oracle harnesses link the same
 // code; this header keeps the player-state half. `skillEffectRow` stays; a miss leaves `found` false in `why`.
 struct HostAiTerm
@@ -230,7 +230,7 @@ SkillEffectRow abilityEffectRow(long long abilityId);
 // `playBattleEffect` 0x1bc3f80) -- NOT `F_ABILITY_MST` 120981, a learned こうげき. Rain: `13:1000320:1&34:1000320:1`.
 SkillEffectRow unitEffectRow(long long unitId);
 
-// ---- one group row = effect + sound + shake, frame-timed (`effect_invocation.md` §3) ----
+// ---- one group row = effect + sound + shake, frame-timed ----
 // `frame:effectID:field2:field3:xAnchor:yAnchor:xOffset:yOffset`, comma-separated segments; `playEffectWithGroupID`
 // (0x19f3944) ADDS the caller's frame to each segment's frame (0x19f471c: `add w2, w25, w8`).
 struct EffectGroupSegment
@@ -246,7 +246,7 @@ struct EffectGroupSegment
 };
 // `1fVZ3rKd` sound list: `playSEWithGroupID` (0x19f4e7c) splits `,` then `:` as `frame:cue:kind`, adds the
 // caller's frame (`add w2, w27, w20` @0x19f5000) and calls one of four `play{Battle,Local}{Common,System}Se`
-// players -- `kind == 1` = Common. The cue is a CRI cue joined to a name/bank by `se_hunt.py` (`ax30_audio.md`).
+// players -- `kind == 1` = Common. The cue is a CRI cue joined to a name/bank by `se_hunt.py`.
 struct SoundCue
 {
     int frame = 0;  // f0 -- 60 fps frames, ADDED to the caller's frame argument
@@ -447,7 +447,7 @@ struct PlayerState
         return ok;
     }
     // Rewrite each class file IN PLACE, so comments, grouping and order survive a save: the tables are the
-    // model's documentation as well as its data (root `AGENTS.md` rule 6). The LIST class (`unitRows`) is NOT
+    // model's documentation as well as its data (root rule 6). The LIST class (`unitRows`) is NOT
     // written back -- authored fixture data, and a row-table writer would own a header it does not: revisit then.
     bool save() const
     {
@@ -499,8 +499,8 @@ struct PlayerState
 };
 
 // `F_UNIT_MST`'s packed stand column (`b42ICFMc`): `offsetX:offsetY:scale` -> `getStandOffsetX/Y()` (+0x12a/+0x12c),
-// `getStandScale()` (+0x130, float, hundredths), placed by `UnitUI::updateUnitThum()` 0x1aced58 (`unit_display.md`
-// §6.3; the arithmetic at 0x1acef30-0x1acef84, `docs/archive/UNITMST_GHIDRA_ANALYSIS.md` row 50.
+// `getStandScale()` (+0x130, float, hundredths), placed by `UnitUI::updateUnitThum()` 0x1aced58; the arithmetic
+// is at 0x1acef30-0x1acef84.
 struct UnitStandRow
 {
     bool found  = false;
@@ -535,7 +535,7 @@ const std::vector<CompanionRow>& companionRows();
 
 // `F_UNIT_MST`'s MOVE columns: `LBye01Wi` the Vec2 pair (+0x190/+0x198), NOT `w04FtZqB` (a std::string at +0x1a1 --
 // read as the offset it put a phantom nudge on every dash); scalars `rB70Ls63` +0x121, `rtw4F6hn` +0x122,
-// `1AXeT8Hg` +0x123. `BattleUnit::getAttackMoveType` 0x1bedd30 picks the primitive; `battle_ui.md` §The MOVE phases.
+// `1AXeT8Hg` +0x123. `BattleUnit::getAttackMoveType` 0x1bedd30 picks the primitive.
 struct UnitMoveRow
 {
     bool found         = false;

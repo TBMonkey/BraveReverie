@@ -1,8 +1,8 @@
-// EdgeAnimePlayer -- see EdgeAnimePlayer.h. Format spec: docs/analysis/FFBE_EDGEANIME_FORMAT.md.
+// EdgeAnimePlayer -- see EdgeAnimePlayer.h. The animation format is a recovered one.
 //
 // The two CSVs are flat comma-separated integers parsed straight into the structs below; the playback
 // rule is frame-locked (one tick per update, `delay` ticks per frame), and the geometry is a direct
-// transcription of the doc's §6 (which is itself a transcription of `EdgeAnimeCggPart::getSprite`).
+// transcription of `EdgeAnimeCggPart::getSprite`.
 
 #include "EdgeAnimePlayer.h"
 #include "res/ResourceProvider.h"
@@ -70,7 +70,7 @@ bool endsWithSlash(const std::string& s)
 }
 }  // namespace
 
-// ---- the parse-once caches (docs/analysis/FFBE_EDGEANIME_FORMAT.md): read+split once per process, a
+// ---- the parse-once caches: read+split once per process, a
 // function-local cache built on first use and copied by callers; the tree is READ-ONLY, and the counters are probe E1.
 const std::vector<EdgeAnimePlayer::Group>& EdgeAnimePlayer::cachedGroups(const std::string& path, bool& hit)
 {
@@ -251,12 +251,12 @@ void EdgeAnimePlayer::buildFrame()
 
     const Frame& f = _frames[_idx];
     if (f.cggIndex < 0 || f.cggIndex >= (int)_groups.size())
-        return;  // the engine no-ops on a null frame (doc §9.3); we skip the frame
+        return;  // the engine no-ops on a null frame; we skip the frame
 
     if (std::getenv("PROBE_ANIME_TRACE"))
         printf("ANIMETRACE: unit=%d cgs=%d idx=%d cgg=%d\n", _unitId, _activeCgs, _idx, f.cggIndex);
     const auto& parts = _groups[f.cggIndex].parts;
-    // Draw order is the REVERSE of the part order (doc §8.2): the last-added child draws on top, so
+    // Draw order is the REVERSE of the part order: the last-added child draws on top, so
     // add the parts back-to-front.
     for (auto it = parts.rbegin(); it != parts.rend(); ++it)
     {
@@ -265,7 +265,7 @@ void EdgeAnimePlayer::buildFrame()
         if (!spr)
             continue;
 
-        // ---- geometry: docs/analysis/FFBE_EDGEANIME_FORMAT.md §6: position mirror = the anime-level args
+        // ---- geometry: position mirror = the anime-level args
         // 0x1eea5cc/0x1eea61c, not the part field; the part `flip` = the content flip 0x1eea5b4/0x1eea5c0 only.
         const bool fx  = (p.flip & 1) != 0;  // content flips (part field XOR anime flag; anime flag is 0)
         const bool fy  = (p.flip & 2) != 0;

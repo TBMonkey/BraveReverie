@@ -24,7 +24,7 @@ extern "C" {
 #include <vector>
 
 // Two-stream VP9 POC: colour + alpha, straight-alpha RGBA upload, Opus through OpenAL. The production
-// player (content_families.md §2.2) moves to planar Y/U/V/A and a worker; this API stays.
+// player moves to planar Y/U/V/A and a worker; this API stays.
 
 namespace
 {

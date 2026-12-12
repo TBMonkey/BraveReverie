@@ -1,5 +1,5 @@
 #pragma once
-// state/Authority -- the ONE writer of a save slot (docs/design/game_state/authority.md): headless, no Axmol
+// state/Authority -- the ONE writer of a save slot: headless, no Axmol
 // headers, the slot directory passed in. A refusal writes NOTHING -- whole-report, never partial.
 
 #include <string>

@@ -77,7 +77,7 @@ int runPageProbe(ax::Node* owner, const char* formKey)
     Model& m = flow.model();
     m.reset();
     // `PROBE_REPLY=<body>` parses a REAL mission-end body instead of the fixture. The parse is the acceptance test:
-    // every number below is the reply's, not ours (`design/battle_results/mission_end.md`).
+    // every number below is the reply's, not ours.
     if (const char* path = std::getenv("PROBE_REPLY"))
     {
         const std::string body = ax::FileUtils::getInstance()->getStringFromFile(path);
@@ -98,7 +98,7 @@ int runPageProbe(ax::Node* owner, const char* formKey)
     }
     if (std::getenv("PROBE_REPLY") == nullptr)
     {
-        // The fixture path only: with a real body the parse above IS the model (`mission_end.md` §4).
+        // The fixture path only: with a real body the parse above IS the model.
         m.setGil(1234);
         m.setUserExp(56);
         m.addPayout(Kind::Item, 201000800, 2, 0, "Intangir Scale");

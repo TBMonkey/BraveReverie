@@ -4,7 +4,7 @@ namespace result
 {
 namespace
 {
-// Stems are the client's own (`loadFiles`, flow.md §8); tiers are the versions `F_RESOURCE_VERSION_MST_LOCALIZE`
+// Stems are the client's own (`loadFiles`); tiers are the versions `F_RESOURCE_VERSION_MST_LOCALIZE`
 // declares (101/68, 172/135, 273/219). Each page's stem sits in exactly one sd tier, so the tier is forced.
 const std::vector<Form> kForms = {
     {"sd",
@@ -31,7 +31,7 @@ const std::vector<Form> kForms = {
      false,
      false},
 
-    // The RETIRED design (flow.md §7.3): the SET of pages, not its order (the chain is conditional). The unit
+    // The RETIRED design: the SET of pages, not its order (the chain is conditional). The unit
     // reveal's stems are unread -- `loadFiles` is a `ret` -- so they stay empty rather than guessed.
     {"legacy",
      "layout/mission/layout_mission_result",

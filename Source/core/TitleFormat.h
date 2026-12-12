@@ -1,7 +1,7 @@
 // The AUTHORED title format (D-6) -- a named, swappable shape for the title screen. The FORMAT is ours; the white
 // title's CONTENT and PLACEMENT are not: both are the game's own `spritestudio/title_animation/title_animation.ssbp`
 // pack, read out of it at build time, so a different layout family moves them instead of keeping a stale constant.
-// Where the placement comes from (`docs/notes/ax31_title_composition.md`; `ss5_port.md` §11):
+// Where the placement comes from:
 // `SS5PlayerList::addPlayer` 0x1ee6a54 -- the logo pack takes the row's LEFT/TOP EDGE (z=100), the touch pack the
 // CENTRE (z=255); the static cover sits at the `ffbe_logo` row's point with `Vec2::ANCHOR_TOP_LEFT`
 // (TitleScene::setTitle 0x1e59030..0x1e590a0), and the pack places `ffbe_logo_cover` (`X=320 Y=328 SIZX=640 SIZY=656`
@@ -59,6 +59,6 @@ bool buildAuthoredTitleFormat(UiScene* ui);
 /**
  * Phase 2, the client's own gate -- call once per frame. `TitleScene::updateEvent` 0x1e5a248 polls the cover's
  * `getNumberOfRunningActions()` while `m_state == 1`, then `loadFiles()` + `setLayout()` (nothing else calls it, so a
- * poll, not a timer); `dt` only REPORTS when it opened (~1.00 s; `screen_ladder.md` measured `t=1.02s`).
+ * poll, not a timer); `dt` only REPORTS when it opened (~1.00 s; measured `t=1.02s`).
  */
 void tickAuthoredTitle(float dt);

@@ -65,7 +65,7 @@
 #include "HomeScene.h"    // the home hub (client scene id 100)
 #include "TitleFormat.h"  // D-6: the authored, swappable title format
 // The includes below stay outside every line guard: a guarded include drops the declaration while the uses
-// remain (`notes/ax2x_audit_2026_10_01.md`; the guard rule is CONVENTIONS.md §2.1).
+// remain.
 #include "Resolution.h"  // the resolution model: probeResH(), layoutFamilyCsv()
 
 #include <algorithm>
@@ -85,9 +85,9 @@ static std::string g_sceneMode;
 // The scene that DEPARTED into the current battle. `exitResult` returns here; the client keeps the same thing on its
 // scene stack, and this host has no stack, so it is carried across the scene change (a file-scope, like g_sceneMode).
 static std::string g_battleCaller;
-// DEPARTURE, sanctioned by the user: no calling scene recorded -> the nexus, loudly. The client always knows its
-// caller; this host cannot, and "leave the results screen up" is the worse failure (DEPARTURES.md section 2).
-constexpr const char* kNexusMode = "vortex";  // the list-shaped selector: docs/design/battle_prep/README.md section 2
+// DEPARTURE, sanctioned: no calling scene recorded -> the nexus, loudly. The client always knows its
+// caller; this host cannot, and "leave the results screen up" is the worse failure (DEPARTURES 2).
+constexpr const char* kNexusMode = "vortex";  // the list-shaped selector
 // One-shot: the incoming scene starts black and fades in (`BaseScene::setFadeIn` 0x1e3a9c4's 20/update step).
 static bool g_sceneFadeIn = false;
 
@@ -108,7 +108,7 @@ static std::string effectPath()
 }
 
 // `GameScene::setMainCanvasOffset` (0x1e86b78): reads the family's `main_canvas` row and offsets the screen's
-// main canvas by it (FFBE_UI_COMPOSITION_MODEL.md §1d). Only battle carries one; false when absent.
+// main canvas by it. Only battle carries one; false when absent.
 static bool readMainCanvasRow(const std::string& csv, float& x, float& y, float& w, float& h)
 {
     std::ifstream in(csv);
@@ -165,12 +165,12 @@ static std::string titleBgmPath()
     if (res::Provider::instance().exists("app/reveries.ogg"))
         return res::path("app/reveries.ogg");
     // Else the client's cue's transcode. Transcoded artifacts live OUTSIDE the repo, like the probe captures and
-    // the engines (tools/README.md, "Layout rule"): 191 MB of OGG + spectrograms is not source.
+    // the engines: 191 MB of OGG + spectrograms is not source.
     return res::path("audio/la001_prelude.ogg");
 }
 
 // ---- master volume: the client's per-cue levels (getBgmVolPer()/getSeVolPer()) live in shared_prefs, unrecovered,
-// so this is CHOSEN, not evidence. 1.0 = no attenuation (the user: the old 0.5 sat too quiet). PROBE_VOLUME overrides.
+// so this is CHOSEN, not evidence. 1.0 = no attenuation (0.5 sat too quiet). PROBE_VOLUME overrides.
 static float s_masterVolume = 1.0f;
 
 // Everything that is NOT the title's own theme. Above-unity gain is not a usable boost here (a 2.0 cue measured no
@@ -534,7 +534,7 @@ static int probeEffectBinaryVersion(const std::string& path)
     return 0;
 }
 
-// Captures land outside the repo (acceptance.md), and `PROBE_OUT` keeps the two tracks apart -- a shared dir
+// Captures land outside the repo, and `PROBE_OUT` keeps the two tracks apart -- a shared dir
 // would let one run overwrite the other and make "which line produced this?" unanswerable.
 static std::string captureDir()
 {
@@ -563,7 +563,7 @@ static void capture(int frame)
     });
 }
 
-// Per acceptance.md the probe is deterministic: a fixed frame count at a fixed delta, never wall-clock. The
+// The probe is deterministic: a fixed frame count at a fixed delta, never wall-clock. The
 // scheduler's delta IS wall-clock, so it is discarded; otherwise two runs of one effect differ.
 static constexpr float kFixedDelta = 1.0f / 60.0f;
 
@@ -578,7 +578,7 @@ static constexpr int kCaptureEvery = 5;
 static constexpr int kCaptureMax   = 90;
 
 // The battle UI's tier slide: `BattleUtils::slideMenuLayerLeft/Right` 0x1b42f30/0x1b4344c run
-// `MoveBy(0.1 s, ∓screenWidth)`; the pick wiring waits exactly this long (battle_ui.md §Input).
+// `MoveBy(0.1 s, ∓screenWidth)`; the pick wiring waits exactly this long.
 constexpr float kTierSlide = 0.1f;
 
 // A long COMPOSITION needs both raised: the boot chain runs ~11 s (three logos) before the title appears, far
@@ -646,7 +646,7 @@ static std::mt19937& invokeRng()
 }
 
 // LB damage-up 0x1b27550 (type 6, additive) · coef family 0x1bf86f0/0x1bf8a9c · type field 0x1bc4a74/0x1bbf710
-// field elem 0x1c2fafc · field-up 0x1bcaef0/0x1bcaf28 · category 0x1bcf160/0x1b451b4 -- battle_damage_model.md
+// field elem 0x1c2fafc · field-up 0x1bcaef0/0x1bcaf28 · category 0x1bcf160/0x1b451b4
 static int fieldDamageUpPer(bool isPlayer, int category)
 {
     if (category == 3)
@@ -1078,7 +1078,7 @@ static int maxFrames(bool ui)
 }
 
 // ---- the press SE: GameScene::playOkSe 0x1e7c5c8 -> playOk 0x1f1ab68 -> playBuiltInSe 0x1f1ac64, whose int
-// IS the cue id in `Builtin.acb` (0x2f6cd3f; version-independent, 0 ok 1 no; touchEnded 0x1e5e2c8) -- ax30_audio.md.
+// IS the cue id in `Builtin.acb` (0x2f6cd3f; version-independent, 0 ok 1 no; touchEnded 0x1e5e2c8).
 static std::string seDir()
 {
     static const std::string d = [] {
@@ -1197,7 +1197,7 @@ static void closeTitleInfo(UiScene* title)
 }
 
 // ---- file-scope state used by both lines -- hoisted out of the 2.x guard on purpose: their uses sit
-// outside it, and a guarded declaration with an unguarded use breaks the build (CONVENTIONS.md §2.1).
+// outside it, and a guarded declaration with an unguarded use breaks the build.
 static bool s_playMode = false;  // PROBE_MODE=play. FILE-SCOPE, not a member: the title's
                                  // `onActivate` lambda lives in the free `makeTitleUi()` and
                                  // cannot see a MainScene member.
@@ -1371,8 +1371,7 @@ void MainScene::returnToMissionSelect()
         mode = kNexusMode;
         std::printf(
             "HANDOVER: EXIT -- NO CALLING SCENE was recorded for this battle. FALLING BACK to the nexus ('%s'), "
-            "which is a DEPARTURE from the client: a battle must be entered through a selector that sets the caller. "
-            "DEPARTURES.md section 2, row 'result exit fallback'.\n",
+            "which is a DEPARTURE from the client: a battle must be entered through a selector that sets the caller.\n",
             mode.c_str());
     }
     else
@@ -1412,11 +1411,11 @@ void MainScene::titleInstall(UiScene* ui)
 void MainScene::titleActivateRow(UiScene* title, const std::string& row)
 {
     // **The row is `touch_area_start`, NOT `touch_start`** (50,122,540,741 vs -2,805,640,100): the bigger rect
-    // is built later, so the reverse walk hits it first; `PROBE_TOUCH=318,281` proves it (ax33_title_interaction.md).
+    // is built later, so the reverse walk hits it first; `PROBE_TOUCH=318,281` proves it.
     if (row == "touch_area_start" || row == "touch_start")
     {
         // Tag 105 is the ONLY row that leaves this screen: `touchEnded` 0x1e5e0f8 -> `changeSceneWithSceneID(2)`.
-        // ONE sound, not two -- a departure: cue 2 (`se_title_game_start_1`) is by ear, not a read (ax30_audio.md).
+        // ONE sound, not two -- a departure: cue 2 (`se_title_game_start_1`) is by ear, not a read.
         playRecoveredSe("touch_start", "se_title_game_start_1",
                         "startGame() 0x1e59ffc -> playBuiltInSe(2) [cue id 2: identified BY EAR by the "
                         "user 2026-10-04; the id itself is still unread]");
@@ -1463,7 +1462,7 @@ void MainScene::titleFadeToHome(UiScene* title)
         if (leaving)
             leaving->removeFromParent();
         buildHomeScreen();
-        // The BGM changes here, on the home screen's fade-in -- the moment the user reports it starting: the
+        // The BGM changes here, on the home screen's fade-in -- the moment it is reported starting: the
         // home now exists and the black sheet is about to fade out over it.
         startHomeBgm();
         // The tester build's opening pages: our own content, once per install (the client's tutorial pages are baked
@@ -1548,7 +1547,7 @@ static UiScene* makeTitleUi(MainScene* self)
                      {"googleID.plist", "googleID.png"}};
     cfg.designH   = probeResH();
     // The shipped csv lists its full-screen key art LAST, so csv-order painting hid every button, the logo
-    // and all labels behind it. Named host ordering -- see UiScene.h `backmost` and screen_ladder.md.
+    // and all labels behind it. Named host ordering -- see UiScene.h `backmost`.
     cfg.backmost = {"ffbe_bg", "title_image"};
 
     // ---- what `TitleScene::setLayout()` actually builds: exactly 13 of this layout's 24 rows; the rest are
@@ -1563,7 +1562,7 @@ static UiScene* makeTitleUi(MainScene* self)
     };
 
     // ---- what the client builds LATE: `setLayout()` runs only after the logo's FadeIn(1.0) (0x1e5a8b4) and is
-    // the only builder of these rows plus both SS5 players, so they are built here hidden (screen_ladder.md).
+    // the only builder of these rows plus both SS5 players, so they are built here hidden.
 
     cfg.texts["Label_info"]    = uiText("BTN_INFO");
     cfg.texts["Label_support"] = uiText("BTN_SUPPORT");
@@ -1573,7 +1572,7 @@ static UiScene* makeTitleUi(MainScene* self)
     cfg.texts["Label_delete"]  = uiText("SG_DELETE_BUTTON_LABEL");
 
     // ---- the four mini labels (`setBtnWithLocKey`): the client's literal 0x12 = 18 is small against a 64 px button;
-    // the size is OURS (D-6), PROBE_TITLE_FONT (6..72). Detail: `design/title/README.md`.
+    // the size is OURS (D-6), PROBE_TITLE_FONT (6..72).
     float miniSize = 24.0f;
     if (const char* f = std::getenv("PROBE_TITLE_FONT"); f && *f)
     {
@@ -1693,7 +1692,7 @@ static UiScene* makeTitleUi(MainScene* self)
     cfg.hidden.push_back("label_user_account");
     if (loggedIn)
         cfg.hidden.push_back("btn_login_options");
-    // ---- the client's own label presentation (`setLayout`; ax27_createStringLabelList.md): `label_ver` is
+    // ---- the client's own label presentation (`setLayout`): `label_ver` is
     // align 6 / size 18 (124,168,172); `label_user_account` is drawn twice -- its black (+2,+2) copy was missing.
     {
         UiLayoutConfig::LabelSpec ver;
@@ -1727,7 +1726,7 @@ static UiScene* makeTitleUi(MainScene* self)
 
     UiScene* ui = UiScene::create(cfg);
     // D-6: the title's FORMAT is ours -- the white field is a converted SpriteStudio pack, chosen by name, not
-    // recovered; the 2.x reconstruction path is gone (notes/ax2x_audit_2026_10_01.md).
+    // recovered; the 2.x reconstruction path is gone.
 #if AX_PROBE_LINE == 3
     if (whiteField)
     {
@@ -1772,7 +1771,7 @@ static UiScene* makeTitleInfoUi(UiScene* title)
         {"common_ext2.plist", "common_ext2.png"}, {"title.plist", "title.png"}, {"common.plist", "common.png"}};
     cfg.designH = probeResH();
     // ---- the background that PERSISTS (user decision): the client's info scene draws `ffbe_bg` unconditionally
-    // (`setLayoutBackground` 0x1a1c450); we carry `PROBE_TITLE_VARIANT`'s choice over instead -- DECISION_LOG.md.
+    // (`setLayoutBackground` 0x1a1c450); we carry `PROBE_TITLE_VARIANT`'s choice over instead.
     cfg.backmost = {};
     // `_on` rows carry the SAME rect as their `_off` twin; the host's control swaps FRAMES, so building them
     // would leave the pressed graphic sitting on top permanently. `return_button_*` are the leftovers.
@@ -1875,7 +1874,7 @@ static UiScene* makeTitleInfoUi(UiScene* title)
 static void printTitleWiring()
 {
     // The FULL tag -> action table, read out of `TitleScene::touchEnded` (0x1e5e0f8), which dispatches by BUTTON
-    // TAG -- the `w3` that `setLayout` passes to setBtn / setBtnWithLocKey (source: `screen_ladder.md`).
+    // TAG -- the `w3` that `setLayout` passes to setBtn / setBtnWithLocKey.
     printf("TITLE: recovered wiring -- `TitleScene::touchEnded` dispatches by TAG\n");
     printf("TITLE:   tag 100 btn_info            -> getGameScene(6)  TitleInfoScene\n");
     printf("TITLE:   tag 101 btn_restore         -> getGameScene(5)  TitleRecoverScene\n");
@@ -1894,7 +1893,7 @@ static void printTitleWiring()
         "TITLE:   wired in this host: btn_info -> the info screen (and `sub_header_back_btn` -> back); "
         "the rest are pressable but inert\n");
     // The session the title's account cluster would read. Nothing is injected into a label yet: which row
-    // shows which field is NOT recovered (see screen_ladder.md), and guessing it would be dressing it up.
+    // shows which field is NOT recovered, and guessing it would be dressing it up.
     printSession("TITLE");
 }
 
@@ -1993,7 +1992,7 @@ static void applyContentScaleFactor()
     const auto f  = rv->getFrameSize();
     const float s = std::min(f.width / g_probeResW, f.height / g_probeResH);
     // DEFAULT 1.0: `Texture2D::getContentSize()` is `pixels / CSF` (Texture2D.cpp:167), so raising it shrinks
-    // every sprite (479 -> 263 px at 1.688). The corpus is the SD pack, as the live install is (text_rendering.md §6).
+    // every sprite (479 -> 263 px at 1.688). The corpus is the SD pack, as the live install is.
     float csf = 1.0f;
     if (const char* e = std::getenv("PROBE_CSF"))
     {
@@ -2464,7 +2463,7 @@ bool MainScene::init()
     if (_uiMode)
     {
         // The layout CSV is authored in a 640x960 (iPP) top-left space, so the window and the
-        // design resolution are both 640x960 and layout units map 1:1 (acceptance.md: EXACT_FIT).
+        // design resolution are both 640x960 and layout units map 1:1 (the policy is EXACT_FIT).
         printf("PROBE_UI: window=%.0fx%.0f design=%.0fx%.0f EXACT_FIT\n", probeWindowSize().width,
                probeWindowSize().height, probeResW(), probeResH());
 
@@ -2486,7 +2485,7 @@ bool MainScene::init()
                 vp.origin.x, vp.origin.y, vp.size.width, vp.size.height);
         }
 
-        // Witness sprite (acceptance.md convention 1): small, corner-parked, Axmol-drawn.
+        // Witness sprite: small, corner-parked, Axmol-drawn.
         // sq_check1.png is loaded by UiScene's atlas pass, so it doubles as a load check.
         auto witness = Sprite::createWithSpriteFrameName("sq_check1.png");
         if (witness && !std::getenv("PROBE_NO_SPRITE"))
@@ -2514,7 +2513,6 @@ bool MainScene::init()
     }  // if (_uiMode)
 
     // ---- PROBE_MODE=unit: a real unit/monster sprite animation (EdgeAnime), from the game's own data.
-    // Format and geometry: docs/analysis/FFBE_EDGEANIME_FORMAT.md.
     if (std::string(mode ? mode : "") == "unit")
     {
         _unitMode                = true;
@@ -2580,7 +2578,7 @@ bool MainScene::init()
         constexpr float LH = 960.0f;
 
         // ---- the battle canvas: the family file's authored `main_canvas` row (`setMainCanvasOffset` 0x1e86b78,
-        // FFBE_UI_COMPOSITION_MODEL.md §1d), read from the client's own family choice (`layoutFamilyCsv`).
+        // the canvas offset), read from the client's own family choice (`layoutFamilyCsv`).
         float canvasX = 0, canvasY = 0, canvasW = 640, canvasH = LH;
         {
             const std::string family =
@@ -2746,7 +2744,7 @@ bool MainScene::init()
                 r.damageRaw.c_str(), r.why.c_str());
         }
         // The configuration record the state was built with (`BattleState`'s identity block), printed with every
-        // extrinsic value's source named (state_inventory.md §2). One input: the record above.
+        // extrinsic value's source named. One input: the record above.
         if (_battleState != nullptr)
         {
             _battleState->setup().print("BATTLESETUP");
@@ -3040,7 +3038,7 @@ bool MainScene::init()
             printf("BATTLE: effect=OFF (static slice; set PROBE_EFFECT=<path> for the integration)\n");
 
         // ---- battle UI scaffold: the shipped battle layout, on top of the live scene. `layout_battle_common.csv`
-        // is the whole screen (field_area, unit_panel1..6, the footer buttons); `FFBE_LAYOUT_FORMAT.md` has the rows.
+        // is the whole screen (field_area, unit_panel1..6, the footer buttons).
         if (std::atoi(envStr("PROBE_BATTLE_UI", "1").c_str()))
         {
             const std::string LB = res::dir("cpk_extract/apk/layout/layout/battle") + "/";
@@ -3202,7 +3200,7 @@ bool MainScene::init()
                 {"menu_btn", "battle_com_menu_btn1.png", "battle_com_menu_btn2.png"},
             };
             // the battle's own activation handler: the four bottom controls ship `_btn1`/`_btn2` pairs, and
-            // this routes the RELEASE (down selects, up fires). Each action: `battle_ui.md` §The bottom bar.
+            // this routes the RELEASE (down selects, up fires).
             cfg.onActivate = [this](const std::string& row) {
                 // 0x1afabbc whole: `+0x548` latch (our down/up matches) and `isScript()` slot 0x968 (NAMED GAP)
                 // gate every press; `setIsEnable(0)` hides the button's own +0x380, so a dark one never gets here.
@@ -3548,8 +3546,8 @@ bool MainScene::init()
                 addChild(infoUi, 6);
         }
 
-        // ---- party formation: the six `unit_dot1..6` rows ARE the field anchors (FFBE_BATTLE_FORMATION.md):
-        // feet at the dot rect's bottom-centre, scale 1.7 (`setUnitDot` 0x1e54c44, unit_display.md).
+        // ---- party formation: the six `unit_dot1..6` rows ARE the field anchors:
+        // feet at the dot rect's bottom-centre, scale 1.7 (`setUnitDot` 0x1e54c44).
         const float fscale = (float)std::atof(envStr("PROBE_FORMATION_SCALE", "1.7").c_str());
         std::vector<ax::Vec2> fieldFeet;  // the field anchor per slot, for the cued-change icon pop
         // The field unit per slot, kept for the animation bridge (BattleActors): the flick and the ability
@@ -3614,7 +3612,7 @@ bool MainScene::init()
             _battleActors->addActor(entry.first, entry.second, party[(std::size_t)entry.first - 1].name,
                                     party[(std::size_t)entry.first - 1].masterId);
         // The dash's reference: every enemy actor built earlier in this branch is registered, so an issued action
-        // has a destination (`getAttackMovePosition`; `battle_ui.md` §The MOVE phases); `firstTarget()` skips the dead.
+        // has a destination (`getAttackMovePosition`); `firstTarget()` skips the dead.
         for (const auto& [slot, sprite] : _enemySprites)
         {
             // The move data comes from the STATE -- the one home the parts row's columns reach.
@@ -4072,7 +4070,7 @@ bool MainScene::init()
                     di.breakTakenDamageUpPer = tgt->passives.breakTakenDamageUpPer(cat);
                     di.targetIsBreak         = tgt->broken;
                     // The passive model's coefficient gate -- computed and PRINTED, not applied: the family it
-                    // feeds needs the host's action-type model (battle_ui.md §THE MODIFIER SOURCES); it would be 0.
+                    // feeds needs the host's action-type model; it would be 0.
                     {
                         const int passCoef = atk->passives.coefficientUp(
                             /*skillId=*/reserveCmd == 0 ? 0 : 0, /*processType=*/processType, /*attackType=*/0,
@@ -5167,7 +5165,7 @@ bool MainScene::init()
     }
 
     // ---- PROBE_MODE=card: the unit-list card -- `UnitUI::setLayout` 0x1ac6d98 composes it in code (no layout
-    // rows), audited in `unit_display.md` §6.3. Knobs: PROBE_CARD_ID/INDEX/NO/STARS/SKIP/SCALE/ACTIVE/AT.
+    // rows), audited. Knobs: PROBE_CARD_ID/INDEX/NO/STARS/SKIP/SCALE/ACTIVE/AT.
     if (mode && std::string(mode) == "card")
     {
         const int uid     = std::atoi(envStr("PROBE_CARD_ID", envStr("PROBE_UNIT_ID", "100000315")).c_str());
@@ -5286,7 +5284,7 @@ bool MainScene::init()
         FileUtils::getInstance()->addSearchPath(RR);
 
         // The client fills the window with a colour (`StartupScene::setBGER` -> `GraphicUtils::fillRect`, layer 2);
-        // a black LayerColor is this probe's equivalent, and black is a NAMED placeholder (screen_ladder.md).
+        // a black LayerColor is this probe's equivalent, and black is a deliberately named placeholder.
 #if AX_PROBE_LINE == 3
         const Color32 bgc(0, 0, 0, 255);  // 3.x renamed the RGBA byte type
 #else

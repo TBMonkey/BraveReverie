@@ -1,7 +1,6 @@
 // BattleInputs.cpp -- resolving the handover record: the save's parties through the projection, the served
 // mission/phase through the content chain, and the probes, each named. The client's equivalent is the pointers
 // `MissionBattleManager::initializeChild` 0x1aefd94 hands `PlayerParty::entry` 0x1ae5bf4.
-// The record's shape and every field's client accessor: docs/design/battle/data_contract.md §2.5-§2.6.
 
 #include "BattleInputs.h"
 #include "res/ResourceProvider.h"  // `res::path`: a logical path resolved through the packs
@@ -210,7 +209,7 @@ BattleInputs resolveBattleInputs(int actedSlot)
          "tools/host/battle_content/phases.tsv (F_MISSION_PHASE_MST; k6Y8ysMA/4K8t5dVh/Us0znif6/T03qgLWA)"});
 
     // The mission row's permits. `F_MISSION_MST` ships (17,690 rows); its two permit fields are base-class
-    // members, so no subclass reader is involved (data_contract.md §3.3).
+    // members, so no subclass reader is involved.
     const MissionRowRead mr = readMissionRow(mission);
     in.missionType          = mr.missionType;
     in.missionRowFound      = mr.found;

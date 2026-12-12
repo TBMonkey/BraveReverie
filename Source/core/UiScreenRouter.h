@@ -3,7 +3,6 @@
 // The router BORROWS screens and never deletes them, so a screen may be a member of its owner. The verbs
 // mirror BaseScene's (change / push / pop) and the runner mirrors the client's own order -- park, animate,
 // empty the teardown band, mount the next -- but the adoption step is gone, because nothing re-parents.
-// The client's numbers behind those verbs: docs/design/runtime/README.md (the lifecycle walk).
 
 #pragma once
 

@@ -68,7 +68,7 @@ TermOutcome evalTerm(const HostAiTerm& t,
 {
     const int param = std::atoi(t.param.c_str());
     // A blank ACT term (`':'`): 42 rows, 8 aiIds, all unreachable -- the client matches no literal and its default
-    // return is unread, so Blocked (never fires) is the safe direction. See `enemy_ai.md` §22.13.
+    // return is unread, so Blocked (never fires) is the safe direction.
     if (t.termId.empty())
         return {
             TermResult::Blocked,
@@ -107,7 +107,7 @@ TermOutcome evalTerm(const HostAiTerm& t,
                 out.push_back(&u);
             break;
         // 2 = ONE unit of the other party, looked up by MonsterID (`getBattleUnitWithMonsterID(StrToInt(arg3))`), not
-        // the whole party -- `enemy_ai.md` §22.14. 6 needs `vcall 0x8d0`, which is not identified, so it stays absent.
+        // the whole party. 6 needs `vcall 0x8d0`, which is not identified, so it stays absent.
         case 2:
             for (const BattleUnitState& u : foe)
                 if (u.unitId == idx)
@@ -123,7 +123,7 @@ TermOutcome evalTerm(const HostAiTerm& t,
             break;
         case 8:
         {
-            // §22.14: `getEnemyParty` filtered by the `&`-separated MonsterParts id list (53 instances); the arm at
+            // `getEnemyParty` filtered by the `&`-separated MonsterParts id list (53 instances); the arm at
             // 0x1bdfe80 builds a std::string, which is what a list parse looks like.
             std::size_t start       = 0;
             const std::string& spec = t.targetParam;
@@ -283,7 +283,7 @@ TermOutcome evalTerm(const HostAiTerm& t,
         }
         else if (t.targetId == 2)
         {
-            // `getBattleUnitWithMonsterID(StrToInt(arg3))` over the ENEMY party (§22.14's table): one unit or none, and
+            // `getBattleUnitWithMonsterID(StrToInt(arg3))` over the ENEMY party: one unit or none, and
             // "none" is a FAIL -- the same rule the term candidates now follow.
             const int want             = targetIndex;
             const BattleUnitState* hit = nullptr;
@@ -445,14 +445,14 @@ TermOutcome evalTerm(const HostAiTerm& t,
     }
     if (t.termId == "join_party")
     {
-        // 0x1be399c: `getCallReinforceFlg()` (vcall 0x1430, slot 646) — `tst w0,#1; csinc ... eq` sets the flag when
+        // 0x1be399c: `getCallReinforceFlg()` (vcall 0x1430, slot 646) -- `tst w0,#1; csinc ... eq` sets the flag when
         // the bit is SET, i.e. the term passes for a called reinforcement.
         return {TermResult::Blocked,
-                "join_party: `getCallReinforceFlg` (slot 646) is not carried — this host has no reinforcement slot"};
+                "join_party: `getCallReinforceFlg` (slot 646) is not carried -- this host has no reinforcement slot"};
     }
     if (t.termId.rfind("outside_field", 0) == 0)
     {
-        // 0x1be4b30: one value from three bytes compared to `list[0]` — 0 if attracted (`+0xa80`), else 1 if the
+        // 0x1be4b30: one value from three bytes compared to `list[0]` -- 0 if attracted (`+0xa80`), else 1 if the
         // skill-jump is enabled (`[+0x4f8]->+0x21`) or `isTargetSelect` (`+0xf38`), else 0.
         const int want  = std::atoi(t.param.c_str());
         const int value = self.attracted ? 0 : ((self.skillJump || self.targetSelect) ? 1 : 0);
@@ -508,7 +508,7 @@ TermOutcome evalTerm(const HostAiTerm& t,
 
         };
         // `_lb` = the same element predicate AND `getActionType() == 6` (vtable slot 12 = the limit command;
-        // 27 sites) -- `enemy_ai.md` §22.13. Not an alias: the conjunct is real.
+        // 27 sites). Not an alias: the conjunct is real.
         std::string elemName = t.termId;
         if (elemName.size() > 3 && elemName.compare(elemName.size() - 3, 3, "_lb") == 0)
             elemName.resize(elemName.size() - 3);
@@ -606,7 +606,7 @@ TermOutcome evalTerm(const HostAiTerm& t,
     }
     if (t.termId == "skill")
     {
-        // 1-BASED (`sub x9,x9,#1` at 0x1be0180, PROVEN -- §22.10); `param == 0` is `getBattleRandom(0,count-1)`.
+        // 1-BASED (`sub x9,x9,#1` at 0x1be0180, PROVEN); `param == 0` is `getBattleRandom(0,count-1)`.
         // HOLDS iff the item exists, `getSkillID() != 0`, `+0x310 != 0xe`; the commit is `+0x358`/`+0x338`.
         int slot = 0;
         if (param == 0)
@@ -993,7 +993,7 @@ std::string battleAiTermStatsLine()
 }
 
 // Every `F_AI_MST` row through THIS file's `evalTerm`, once (`PROBE_AI_CENSUS=1`); the coverage number is a
-// by-product of the deciding code, not a doc count. Why that matters: `enemy_ai.md` §22.13.
+// by-product of the deciding code, not a doc count.
 void battleAiCensus(const BattleState& state, int* rowsOut, int* termsOut, int* blockedRowsOut)
 {
     battleAiResetTermStats();
@@ -1298,7 +1298,7 @@ BattleAiDecision battleAiDecide(BattleUnitState& self, BattleState& state, unsig
                              row.searchTermId == "bad_status" || row.searchTermId == "refrect_up" ||
                              row.searchTermId == "hp_pr_over" || row.searchTermId == "hp_pr_under"))
         {
-            // The FILTER family (a predicate per candidate, not a ranking): see §22.3 for the eight arms' sites.
+            // The FILTER family (a predicate per candidate, not a ranking).
             std::vector<const BattleUnitState*> keep;
             for (const BattleUnitState* u : cand)
             {

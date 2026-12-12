@@ -911,7 +911,7 @@ void BattleTurn::tickLive(BattleState& state, int frame, int delayFrames)
                             std::string coefNote;
                             if (ms.processType == 1)
                             {
-                                // pt=1's coefficient is `Ha9G5sCS` token[6] (`battle_ui.md` §The COEFFICIENT);
+                                // pt=1's coefficient is `Ha9G5sCS` token[6];
                                 // parsed inline -- the shared splitter is another TU's static.
                                 std::size_t start = 0;
                                 for (int n = 0; n <= 6; ++n)

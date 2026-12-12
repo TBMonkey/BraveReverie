@@ -3,8 +3,8 @@
 // wait-anime factory (`GameUtils::getUnitWaitAnime` 0x19e6290 / 0x19e62a8), the action switch (`setUnitCgs` 0x19e61a0)
 // and a scene-owned placement rule. `EdgeAnimePlayer` ports `EdgeAnime`; above it sits this layer, the one place a
 // mode's constants and anchoring live, so two screens cannot disagree about a unit's feet (battle keeps its own until
-// P4). Cites `unit_display.md`, `docs/analysis/FFBE_EDGEANIME_FORMAT.md` and `unit_data_layer.md`. Not modelled: the
-// card's portrait, name frame, NV/EX, vision-card, skin, crown and badges (`unit_display.md` §6.3).
+// P4). Not modelled: the
+// card's portrait, name frame, NV/EX, vision-card, skin, crown and badges.
 
 #pragma once
 
@@ -44,7 +44,7 @@ public:
 
     // The unit-list card, from `UnitUI::setLayout` 0x1ac6d98 -- code, not a CSV row set (the client fetches no rows).
     // `topLeft` is the card's TOP-LEFT (= the stand's), card-space y growing DOWN; `listIndex` is the 1-based roster
-    // position; the middle element is a VARIANT (status/Lv/No. -- `PROBE_CARD_NO=1`). See `unit_display.md` §6.3.
+    // position; the middle element is a VARIANT (status/Lv/No. -- `PROBE_CARD_NO=1`).
     static UnitDisplay* createCard(const UnitView& view,
                                    int listIndex,
                                    const ax::Vec2& topLeft,

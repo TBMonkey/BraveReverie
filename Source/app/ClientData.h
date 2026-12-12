@@ -5,7 +5,7 @@
 // and the scenario runner link it directly, and `HostData.h` includes it and keeps the player-state/file-IO
 // half. Nothing here may include an `ax::` type. Here: `SkillEffectRow` and its parsers, the pt-arm readers
 // over a row's `Ha9G5sCS`/`2kq0BpnD` columns, and `skillTargetIsAlly`; the file readers stay in `HostData.cpp`.
-// Tokens, arm addresses and evidence sit on their declaration (`battle_ui.md`) -- FFBEWW facts, one home.
+// Tokens, arm addresses and evidence sit on their declaration -- FFBEWW facts, one home.
 
 #pragma once
 
@@ -52,7 +52,7 @@ struct UnitIdentity
     std::string assetDir;  // DISCOVERED from `unit_cgg_<id>.csv`, never tabulated
     // The six stat tuples, artifact order: HP, MP, ATK, DEF, MAG(=Intl), SPR(=Mnd). Each holds FOUR values
     // -- slots Min, Max, Ext, OverLimitMax -- of which only the first two are per-unit data this corpus
-    // holds (`docs/analysis/FFBE_UNIT_DATA_MODEL.md` §9).
+    // holds.
     std::string stats[6];
     // The job/role join. `idRole` is a comma list (1-3 entries, `0` = none) and the three role
     // fields are PARALLEL, so index i of each describes role i -- the host can never pair a name with the
@@ -92,7 +92,7 @@ void trimInPlace(std::string& s);
 
 // ---- the per-skill invocation record (`5A8SmwyC` on a skill's own MST row) ----------------------------
 // `BattleUnit::playBattleEffect` 0x1ba8560 parses it; at 0x1ba8b1c it calls `playBattleEffectWithGroupID`
-// 0x19f3898, so f1 is an `F_EFFECT_GROUP_MST` row, NOT `F_EFFECT_MST` (`effect_invocation.md` §4, `queue_detail.md`).
+// 0x19f3898, so f1 is an `F_EFFECT_GROUP_MST` row, NOT `F_EFFECT_MST`.
 struct SkillEffectSegment
 {
     int phase         = 0;  // the `@` phase this segment belongs to (the client queues one action per phase)
@@ -142,7 +142,7 @@ struct SkillEffectRow
     std::string targetCodes;
     // The process type and the param CSV: `2kq0BpnD` -> `setProcessType` 0x1c45f18 writes +0xa8, `Ha9G5sCS` ->
     // `setProcessParam` writes +0xd8. Both are `@`-split per PHASE (the type compounds: `1@33`, `95@149@149`), so
-    // both stay VERBATIM -- the client splits them at `BattleUnitSkill::createParams` 0x1b6eca0 (`battle_ui.md` map).
+    // both stay VERBATIM -- the client splits them at `BattleUnitSkill::createParams` 0x1b6eca0.
     std::string processTypeRaw;
     std::string paramCsv;
     std::string damageRaw;  // the whole `a9DvZ70c` string, verbatim -- what was actually read
@@ -231,7 +231,7 @@ bool recoverParams(const SkillEffectRow& row, long long& flatAdd, float& coeffic
 /**
  *  pt=25's DRAIN pair, same `Ha9G5sCS`: the arm (`procCommand`'s pt=25 entry, 0x1b90f14) reads `StrToInt(+0x00)`,
  *  `StrToFloat(+0x18)`, `StrToInt(+0x30)` and rolls 1..100 against the third -- token[0] the ABSORB PERCENT,
- *  token[1] the COEFFICIENT, token[2] the CHANCE; the user's own observation of the original is the acceptance. */
+ *  token[1] the COEFFICIENT, token[2] the CHANCE; an observation of the original is the acceptance. */
 bool drainParams(const std::string& paramCsv,
                  int& absorbPercent,
                  float& coefficient,

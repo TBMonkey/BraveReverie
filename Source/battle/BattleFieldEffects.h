@@ -5,7 +5,6 @@
 // `BattleUnit::getBattleFieldEffectArea` 0x1bab684 -> `BattleManager+0x320`, created lazily. At most ONE area per
 // fieldType (0/1/2): `createFieldEffect` 0x1ada0d8 calls `checkDuplicationFieldEffect` 0x1ada1ac, which removes a
 // same-type area first. The fieldType is the CALLER's, not the row's (`addFieldEffectArea` 0x1b0ac6c).
-// Record: `docs/battle_ui.md` §THE FIELD-EFFECT AREA.
 
 #pragma once
 

@@ -1,11 +1,11 @@
 // BattleState -- the battle's own state: both parties and every unit's mutable per-battle fields, shaped from the
-// client's `BattleState` + `BattleUnit`, never invented (`battle_ui.md` §The battle's state; every field names
+// client's `BattleState` + `BattleUnit`, never invented (every field names
 // its counterpart). Built ONCE: `initializeChild` 0x1aefd94 -> `PlayerParty::entry` 0x1ae5bf4 ->
 // `BattleCharacter::initialize` 0x1c229a0 -> `initializeStatus` 0x1c22a4c (`setHp` 0x1c236e4, `setMp` 0x1c236f8,
 // the vitals from the INSTANCE); enemy `MonsterParty::entry` 0x1ae2308 -> `MonsterUnit::initialize` 0x1b63688
 // (spawn HP/MP = MAX, 0x1b63e00). NOT here: parties/drops (`BattleManager`), field effects, per-mode flags, turn
 // counters; no turn engine/AT/state machine yet; the buff lists are the greying pass's. HP is ALIM-CIPHERED in
-// the client (`setHp` 0x1bc5114): OURS is a plain int, no observable (`battle_facts.md` §1/§5.5.).
+// the client (`setHp` 0x1bc5114): OURS is a plain int, no observable.
 
 #pragma once
 
@@ -27,7 +27,7 @@ class BattleUnitBuffList;
 
 // A battle-start ability instance -- the client's `BattleUnit::TURN_WAIT_PARAMS` as the pre-turn queue uses it:
 // built by `createBattleStartAbilityParamsList` 0x1bd3a04, consumed by `checkBattleStartAbility` 0x1bd3c20; the
-// phase is `BattleStartQueue`, re-derived twice -- mechanics_research/turn_order_re.md §7.15-7.17, its audit §9/§9.1.
+// phase is `BattleStartQueue`, re-derived twice.
 struct BattleStartParam
 {
     int skillId = 0;    // +0x3c -- the passive's member skill id
@@ -75,7 +75,7 @@ struct BattleUnitState
     int passiveSetId = 0;
     // The enemy death animation, `3t7pZM5V` / `BattleGroupMst+0x4c` on the group-MEMBER row ->
     // `setDeadEffectType` (+0x11f4) -> `deadFadeOut` 0x1b6a6b0: 0 = a short fade · 1 = a larger shaking fade ·
-    // 2 = `deadFadeoutBoss()`. SERVER-SENT per encounter, not a monster property (notes/boss_defeat_animation.md).
+    // 2 = `deadFadeoutBoss()`. SERVER-SENT per encounter, not a monster property.
     int deadEffect = 0;
     // The dummy flag -- `isDmgRankTarget()` is a VIRTUAL (slot 457): base 0x1bf4f3c -> 0, `DmgRankMonsterUnit`
     // 0x1c321b8 -> 1; its ONLY caller is `decHp(DamageData*)` 0x1bd0768 at 0x1bd12a8, whose 0x1bd12c0 branch
@@ -138,8 +138,7 @@ struct BattleUnitState
     // (0x1bd0818-0x1bd0820), **category-1 only**, plain add, RECEIVED, zeroed by `exitTurn` 0x1baf894. Its consumer
     // is the AI's `before_turn_hit_attack` arm (0x1be2dcc): `p == 0 ? v == 0 : p == 1 ? v > 0 : false`.
     long long turnAttackDamage = 0;
-    // The four base stats (slots 0xf70/f80/f90/fa0) are SERVED in the client, derived here from the level curve
-    // (`unit_stat_source.md`).
+    // The four base stats (slots 0xf70/f80/f90/fa0) are SERVED in the client, derived here from the level curve.
     long long atk = 0;
     long long def = 0;
     long long mag = 0;
@@ -357,13 +356,13 @@ struct BattleUnitState
     // 0x1bbb0e0 and counted down by `loopWait` 0x1bb16a0 (`docs/rules.tsv` BT-062).
     int actionWait = 0;
     // `+0xe68` -- the state a unit resumes at when its return finishes; `loopBack` 0x1bb1fac tails `changeState`
-    // with it (`battle_ui.md` §the return).
+    // with it.
     int resumeState = 0;
     // The move-before countdown -- `BattleUnit+0xe4c`, stored 10 by `initMoveBefore` 0x1bbf8bc for a
     // `BattleCharacter` and counted down by the state-5 arm 0x1bb1120 (`docs/rules.tsv` BT-062). No writer here.
     int moveBeforeFrames = 0;
     // `BattleUnit+0xe90` -- the low half of the pair `initTurn` clears at 0x1baa114, counted down by arm 0x5
-    // (0x1bb0f74). Only that clear and decrements write it: no battle-time meaning (`docs/battle_ui.md`).
+    // (0x1bb0f74). Only that clear and decrements write it: no battle-time meaning.
     int rawInt0xe90 = 0;
     // The four words `BattleUnit::initTurn` 0x1ba9eac's state guards read: `+0xfe8` 0x1ba9f24, `+0x578` 0x1baa0a8,
     // `+0xf3c` 0x1baa550 and the byte `+0x57e` 0x1baa0a0. `+0xf3c` is written by `procCommand` 0x1b9377c (the
@@ -421,7 +420,7 @@ int equipDamageChangePer(const BattleUnitState& attacker, const BattleUnitBuffLi
 /**
  * The battle's configuration -- the client's `BattleState` identity block, filled ONCE before anything renders and
  * never mutated by a view. A SINGLETON (`shared()` 0x1c3ae9c) whose slots 2..80 are these getter/setter pairs;
- * `state_inventory.md` §2 names each offset, §3 the whole map (parties, drops, field effects, counters: others').
+ * Each offset is named field by field; the rest of the map (parties, drops, field effects, counters) is others'.
  */
 struct BattleSetup
 {
@@ -433,7 +432,7 @@ struct BattleSetup
     std::string battleGroupKey;
     int battleGroupId = 0;
     // The battle-flow script: the client's `+0xf4` is a numeric id; our content row carries the STRING
-    // `V2mCH5UR`. Carried, not executed (the script machine is unbuilt -- `structure.md` ④).
+    // `V2mCH5UR`. Carried, not executed (the script machine is unbuilt).
     std::string battleScriptKey;
     int battleScriptId = 0;
     int battleBgId     = 0;  // `+0x6c` `getBattleBgID()`
@@ -446,7 +445,7 @@ struct BattleSetup
     bool boss              = false;  // `+0xe8` `getBossFlg()`
     // The battle RNG -- `initBattleRandom(int)` 0x1b471b8 builds the file-scope MT19937 (0x39e9ab0), `getBattleRandom`
     // 0x1b45984 draws from it; `BattleState+0x118` is only a 4×u32 SEED HOLDER (`setRandomSeeds` 0x1c3b684), not the
-    // generator (`state_inventory.md` §3.1). NOT that seed: the content roll's, `PROBE_BATTLE_SEED`, hence the name.
+    // generator. NOT that seed: the content roll's, `PROBE_BATTLE_SEED`, hence the name.
     unsigned contentSeed = 0;
     // The surprise flag's real home -- `+0x85`, read by `isTakenUnawares` 0x1af9f24. ITS FIELD IS THE PHASE ROW's
     // `4K8t5dVh` (+0xa4; the JP oracle omits the token, so it reads 0 today) -- `PROBE_SURPRISE` is the working source.
@@ -461,9 +460,9 @@ struct BattleSetup
     std::string condInfo;
     bool scenarioBattleContinueEnable = false;  // `+0x84`
     int scenarioBattleId              = 0;      // `+0x80`; `isEventBattle()` 0x1c3b624 is `!= 0`
-    // NOT captured here: the user's auto/repeat settings. The client reads the saved `UserConfigInfo` into
+    // NOT captured here: the saved auto/repeat settings. The client reads the saved `UserConfigInfo` into
     // `BattleState+0x65`/`+0x12d` (`setBattleStartAutoFlg` 0x1e465f8) = the host's `userAutoBattle()`/
-    // `userAutoRepeatBattle()`: two homes for one fact. The party/bag provenance names its stand-in (`SCAFFOLDS.md`).
+    // `userAutoRepeatBattle()`: two homes for one fact. The party/bag provenance names its stand-in.
     std::string partySource;
     std::string bagSource;
     /** `BattleState::isEventBattle()` 0x1c3b624 -- `getScenarioBattleID() != 0`. */
@@ -533,7 +532,7 @@ public:
     /**
      * The battle report -- what the host can hand an evaluator, every field traced to its client owner: the result,
      * the counters (+0x104/+0x108) and each unit's `totalDamage` (+0x9b8) with the surviving HP. NOT the client's
-     * `MissionResultInfo` (the result pass, `state_inventory.md` §4); also on demand (`PROBE_REPORT=<frame>`).
+     * `MissionResultInfo` (the result pass); also on demand (`PROBE_REPORT=<frame>`).
      */
     void report() const;
 
@@ -590,7 +589,7 @@ public:
 
     // The battle's counters -- `BattleState+0x100` (nowTurn, written by `setNowTurn` 0x1b0ab3c) and `+0x104`
     // (turnCnt, `intTurnCnt` 0x1c3b664): 1 = player, 2 = enemy. `changeNextTurn` 0x1b0a9c0 only APPLIES the side
-    // it is given, so where the client flips is UNLOCATED -- the alternation here is a MODEL (`turn_order_re.md`).
+    // it is given, so where the client flips is UNLOCATED -- the alternation here is a MODEL.
     int nowTurn() const { return _nowTurn; }
     int turnCnt() const { return _turnCnt; }
     bool playerTurn() const { return _nowTurn == 1; }
@@ -645,7 +644,7 @@ public:
 
     // ---- The battle clock (`+0x110`): `getBattleTimer()` 0x1c3fd70 / `setBattleTimer(int)` 0x1c3fd78 --
     // `updateCommon` 0x1b0a230-0x1b0a23c adds 1 per UPDATE: a frame counter, NOT milliseconds, never hit timing
-    // (`battle_ui.md` §the hit reaction); zeroed 0x1b0af04, persisted 0x1c3e0a0, 16 ms clock 0x1c3b198.
+    // (the hit reaction); zeroed 0x1b0af04, persisted 0x1c3e0a0, 16 ms clock 0x1c3b198.
     int battleTimer() const { return _battleTimer; }
     int tickBattleTimer() { return ++_battleTimer; }
 
@@ -705,8 +704,8 @@ private:
     int _playerTurnCnt   = 1;       // `+0x108`; 1 at `initBattle`, +1 when a player turn exits
     int _battleTimer     = 0;       // `+0x110`; one per update (`BattleManager::updateCommon`)
     // The battle RNG here -- xorshift32, seeded from the setup's content seed. The client's is the file-scope MT19937
-    // at 0x39e9ab0 re-seeded per move, so the SEQUENCE cannot match; the target is the distribution
-    // (`state_precision_plan.md` §1). One home, so the crystal roll and any future battle draw agree.
+    // at 0x39e9ab0 re-seeded per move, so the SEQUENCE cannot match; the target is the distribution.
+    // One home, so the crystal roll and any future battle draw agree.
     unsigned _battleRng      = 1;
     int _turnCheckCount      = 0;  // `+0x3e0` -- `checkTurn`'s counter; > 299 forces the change
     int _turnChangeCountdown = 0;  // `+0x3dc` -- no writer in this build (see the accessors above)

@@ -1,8 +1,8 @@
 // PrepState -- the departure page's chosen loadout: the battle's extrinsic inputs as one record.
 // Why its own module: the prep screens WRITE it and the battle scene READS it, so this is the seam
 // between the two; a second copy anywhere would let a tile and its sprite disagree.
-// Cites: design/battle_prep/README.md §1 (every battle value currently comes from a probe) and §3 (the
-// departure page's four panels). The client's own record is the save's party + the mission instance.
+// Every battle value currently comes from a probe. The client's own record is the save's party + the
+// mission instance.
 // Not modelled: decks, equipment, carried items, the companion's battle slot, the result handoff.
 
 #pragma once

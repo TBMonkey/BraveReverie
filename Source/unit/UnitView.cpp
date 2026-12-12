@@ -1,6 +1,6 @@
 // UnitView.cpp -- see UnitView.h. The resolution order and the validation contract are the point of this
 // file: the master row is recovered data, the instance row is authored, and a contradiction between them
-// is REPORTED (never trusted, never silently fixed) -- the rule `tools/host/player_state/README.md` sets.
+// is REPORTED (never trusted, never silently fixed).
 
 #include "UnitView.h"
 

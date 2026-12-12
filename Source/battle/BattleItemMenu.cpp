@@ -1,7 +1,7 @@
 // BattleItemMenu - the battle's item menu: one panel per bag row, drawn from the client's own layout CSV,
 // with the same per-entry build loop and return-button pair as its sibling BattleAbilityMenu.
 // Its own module because it alone reads the bag fixture, the item master and the icon master; the bag is a
-// FIXTURE (docs/SCAFFOLDS.md S-1, tools/host/item_bag.txt) and the item master the held copy of server data.
+// FIXTURE (S-1, tools/host/item_bag.txt) and the item master the held copy of server data.
 // The text/label rules and the face are ClientText.h's; the version-aware item-pack search is HostData.h's;
 // the layout loader is UiScene.h's. NOT modelled: the bag stands in for the client's item list, and no row's
 // state is drawn (the panel is on/off only). OURS: the 80 px return-swipe threshold.

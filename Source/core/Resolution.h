@@ -5,7 +5,7 @@
 // 720x1344 (the letterbox lives here), LAYOUT the `_640x960`/`_640x1024`/`_640x1136` suffix (`getLayoutCsvFileName`
 // 0x1e869f8, a byte table at 0x2f5dcd8 indexed value-3: 33/3 => 1136, 9 => 1024, else 960). A 16:9 frame asks 1136.
 // The trap: 0x2f3b9a0 is ALSO a table indexed `ratio - 150` and it is the `ASPECT_*` STRING table -- wiring link 2 to
-// it makes 1136 unreachable. Read `resolution.md` before a size, `FFBE_UI_COMPOSITION_MODEL.md` before placing.
+// it makes 1136 unreachable. A size is a resolution-model question; placement is the composition model's.
 
 #pragma once
 
@@ -33,8 +33,8 @@ std::string layoutFamilyCsv(const std::string& dir, const std::string& stem);
 inline float contentTopInset()
 {
     // 0x39800d0: `STATUS_BAR_HEIGHT`, a compiled-in `.data` int (36; 56 or 24 only above aspect 216).
-    // Unused: no capture confirms it shifts our render, and the band that motivated it was a stale camera. See
-    // layout_gotchas.md §0 -- do not wire it in without that evidence.
+    // Unused: no capture confirms it shifts our render, and the band that motivated it was a stale camera.
+    // Do not wire it in without that evidence.
 
     return 36.0f;
 }

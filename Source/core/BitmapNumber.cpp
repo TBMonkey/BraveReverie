@@ -2,7 +2,7 @@
 //   page id=0 file="unit_num18_outline.png"
 //   chars count=14
 //   char id=48 x=0   y=0 width=18 height=19 xoffset=0 yoffset=0 xadvance=18 page=0 chnl=0
-// (`docs/analysis/FFBE_EDGEANIME_FORMAT.md`'s parser is the sibling: read the file, split, no library.)
+// (The EdgeAnime parser is the sibling: read the file, split, no library.)
 
 #include "BitmapNumber.h"
 

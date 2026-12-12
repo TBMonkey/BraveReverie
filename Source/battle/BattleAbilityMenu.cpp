@@ -1,8 +1,7 @@
 // BattleAbilityMenu - the battle's ability (magic) menu, mirroring the client's BattleAbilityMenuScene.
 // Its own module because the two battle menus stay comparable: same UiScene config shape, per-entry build
 // loop, empty-state treatment and return-button/return-drag pair, so a fix to one is visible in the other.
-// Read/deferred detail and the rows' state: BattleAbilityMenu.h; the cell's data: ability_data.md §5 and
-// §5.1/§5.4; frames and bounded negatives: battle_ui.md.
+// Read/deferred detail and the rows' state: BattleAbilityMenu.h.
 // NOT modelled / OURS: no scrolling past the six authored slots (the surplus is reported), the target step
 // is staged out (S-6), the LB row's empty MP cell is a HOST CHOICE, and the empty-state draw numbers are
 // borrowed from the item menu (this menu's own call is unread).
@@ -29,7 +28,7 @@
 namespace
 {
 // The client's own layout: the apk overlay copy, whose row names are the RUNTIME keys (`magic_menu_panel1`);
-// the Ver273 common copy uses unprefixed names, and choosing it loses every row (ability_data.md §5).
+// the Ver273 common copy uses unprefixed names, and choosing it loses every row.
 constexpr const char* kAbilityMenuCsv = "cpk_extract/apk/layout/layout/battle/layout_battle_magic_menu.csv";
 // FACE: the platform sans, not the bundled serif (`Roboto-Regular.ttf` mapping vs the serif's ZIP entry): sizes read as
 // metrics bugs; `ClientText::defaultFontPath()` = `UIHeader::LABEL_FONT_NAME`'s getter, `PROBE_FONT` overrides it.
@@ -126,7 +125,7 @@ bool csvRowRect(const char* rowName, ax::Rect& out)
 }
 
 // One menu entry; `lb` = the limit burst row, whose MP cell is empty by HOST CHOICE, not a read: the client gates on
-// `isEnableMpUse` (type 2, burst rows' `KosY4a18` also 2; the hide unsettled - `ability_data.md` §5.1/§5.4).
+// `isEnableMpUse` (type 2, burst rows' `KosY4a18` also 2; the hide unsettled).
 struct Entry
 {
     int id = 0;  // the row's own id: magic id for a magic row, ability id for a special; 0 for the LB
@@ -189,7 +188,7 @@ bool BattleAbilityMenu::build(float designW)
                    {"common2.plist", "common2.png"},         {"common3.plist", "common3.png"}};
 
     // Hidden: the per-entry TEMPLATES and every row whose state we do not model, each entry carrying its reason.
-    // BOUNDED NEGATIVE (`battle_ui.md`): `battle_bg_list.png`/`magic_menu_scrlbar.png` are in none of the 446 packs.
+    // BOUNDED NEGATIVE: `battle_bg_list.png`/`magic_menu_scrlbar.png` are in none of the 446 packs.
     cfg.hidden = {
         // position + part templates, cloned per entry below
         "magic_menu_panel1",

@@ -1,7 +1,7 @@
 // VideoNode -- one two-stream VP9 Matroska (colour + alpha) on an Axmol quad, with its Opus audio.
 //
 // This is the two-stream VP9 POC, not the production player: single-threaded decode, RGBA upload. The
-// production path (content_families.md §2.1-2.2) moves to planar Y/U/V planes and a background decode
+// production path moves to planar Y/U/V planes and a background decode
 // thread; the API here deliberately hides the decoder so that swap is local.
 
 #pragma once

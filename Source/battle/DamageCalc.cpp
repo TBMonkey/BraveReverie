@@ -1,7 +1,7 @@
 // DamageCalc.cpp -- the client's damage arithmetic, op for op: `BattleCalc::calcAttack` 0x1b26b44 and `calcMagic`
 // 0x1b27e10 (2-arg wrapper 0x1b2714c) only. NOT here: `clampDamage` (the scene applies it) and the crit rider
-// (the caller's). Shape and citation map: DamageCalc.h; the full reading and the modifier sources:
-// docs/battle_damage_model.md; verification: docs/design/battle/damage_verification.md. Read by hand
+// (the caller's). Shape and citation map: DamageCalc.h; the full reading and the modifier sources are
+// kept with the damage model. Read by hand
 // (`disas_named.py 0x1b26b44 0x5d4`): weapon 0x1b26bbc-0x1b26c00, `atkTerm` 0x1b26c04-0x1b26c10/0x1b26c90
 // (`fcvtzs` 0x1b26ce4, `min` INT_MAX 0x1b26d84), def 0x1b26c4c-0x1b26ccc (`getTotalDefE(1,1,1)`, ignore-DEF,
 // `max(·,1)`), lvl 0x1b26c28-0x1b26ce8, roll 0x1b26cf0, `coefSum` 0x1b26d24, the assembly 0x1b26d94-0x1b26dc8,
@@ -260,7 +260,7 @@ long long damageCalcMagic(const DamageInputs& in)
 }
 
 // `BattleCalc::calcDamageResist` worker 0x1b29e88 (5,024 bytes), read whole; the wrapper 0x1b29080 gathers its
-// arguments (mapping: `battle_damage_model.md`). Blocks A..G below are the worker's, in its instruction order.
+// arguments. Blocks A..G below are the worker's, in its instruction order.
 
 std::vector<int> parseListInts(const std::string& csv)
 {

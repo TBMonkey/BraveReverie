@@ -3,7 +3,6 @@
 // (GameLayer::addScene 0x1f13a38); that re-parent exists only because a screen IS the client's own Scene type.
 // This host keeps one scene, so a screen fills slots instead of adopting them. Slot numbers, z == slot and the
 // teardown band are the client's (departure D-8); the carrier is ours.
-// Mechanism, census: docs/design/runtime/README.md. Contract and rulings: docs/design/runtime/ruling.md.
 
 #pragma once
 

@@ -2,7 +2,6 @@
 // step before the fight. Layouts from loadLayout 0x2368c00 + UnitPartyCommon::loadLayout 0x26cb1b4.
 // Why its own module: it is the only screen that WRITES the battle's loadout (prep::Loadout) and the only one
 // that edits the party; the picker overlay inside is the authored stand-in for the unit list.
-// Cites: design/battle_prep/README.md §3; the battle-prep design notes for the panels.
 // Not modelled: decks/save-load, carried items, the boss panel, the unit-menu popup, equipment, and the
 // client's drag-to-swap (a slot tap opens the authored picker instead).
 

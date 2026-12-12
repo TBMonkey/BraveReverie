@@ -1,7 +1,7 @@
 // BattleResultUnitCard -- one unit-EXP card, the host's `MissionResultUnitInfo`.
 // Its own module: the card is a 0..9 mode chain plus its handlers; `Page` owns only the page machine.
 // @re[0x238f300] MissionResultUnitInfo::updateEvent
-// The state table and the field offsets are in the result-flow design notes.
+// The state table, the field offsets and the refuted readings are in the result-flow design notes.
 // NOT modelled: affinity -- no `UnitAffinityInfo` in `unit_index.tsv`, so the client's own no-affinity branch runs.
 // OURS: per-level stats come from `unitTotalStatAt` (the growth curve), not a re-decode of the client's copy.
 // The learn chip is the unit widget `UnitBondsLearnPlate`; this card owns only its reveal sequence.

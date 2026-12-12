@@ -24,7 +24,7 @@ constexpr float kHomeDotScale = 1.7f;
 // both as the anime's z-order and as `GameLayer::addChild`'s z (`mov w2,w27` at `0x1e54ef4`).
 constexpr int kHomeDotZ[5] = {1, 3, 11, 2, 10};
 
-// ---- the unit-list card's constants (unit_display.md §6.3) ----
+// ---- the unit-list card's constants ----
 // `UnitUI::setLayout` (`0x1ac6d98`) makes its sprites itself (no layout rows); values read from the writers.
 constexpr float kCardFavoriteX  = 102.0f;  // 0x42CC0000, the `* s` terms are the client's card scale
 constexpr float kCardFavoriteY  = 127.0f;  // 0x42FE0000
@@ -492,7 +492,7 @@ bool UnitDisplay::initWithHomeDot(int unitId, const std::string& spriteDir, cons
     _slot   = slot;
 
     // The wait loop: `GameUtils::getUnitWaitAnime` builds the CGS itself; action id 1 is `idle`
-    // (`unit_idle_cgs_<id>.csv`, FFBE_EDGEANIME_FORMAT.md §7) -- the file name this host's player wants.
+    // (`unit_idle_cgs_<id>.csv`) -- the file name this host's player wants.
     _player = EdgeAnimePlayer::create(unitId, "idle", spriteDir);
     if (!_player)
         return false;

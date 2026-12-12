@@ -1,9 +1,9 @@
 // BattleResultForm -- presentation identity: which layout each page draws, from which tier, in which order.
 //
 // The client resolves each layout stem through `GameUtils::getResourcePath` and `F_RESOURCE_VERSION_MST_LOCALIZE`
-// (`flow.md` §8): one row per resource family, two versions -- sd and hd -- so "which rows" is DATA on the client.
+// One row per resource family, two versions -- sd and hd -- so "which rows" is DATA on the client.
 // A form is that choice plus the row switches and the page list; it may name layouts and pages and NOTHING else
-// (design/battle_results/architecture.md, invariants I2/I3). The tier is per page because the client resolves
+// (invariants I2 and I3). The tier is per page because the client resolves
 // per resource, never one global version.
 #pragma once
 
@@ -35,7 +35,7 @@ struct Form
     const char* frameStem = "";  // the page frame, when the page has one (the summary does)
     const char* frameTier = "";  // where that frame resolves
     std::vector<PageSpec> pages;
-    // Row-level switches the two shipped forms differ on (flow.md §8). A form that says false must not
+    // Row-level switches the two shipped forms differ on. A form that says false must not
     // expect those rows to exist -- the client's own layout files are the authority.
     bool repeatBadge  = false;
     bool payoutScroll = false;

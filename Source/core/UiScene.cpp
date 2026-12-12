@@ -3,7 +3,7 @@
 //
 // Data, all [FFBEWW] and read-only. The loader makes only two C++-side decisions: the coordinate
 // conversion (top-left authored space -> Axmol's bottom-left origin) and which frame an `image_name`
-// names. Everything else is the CSV/XML. See docs/analysis/FFBE_LAYOUT_FORMAT.md.
+// names. Everything else is the CSV/XML.
 // OURS, not the client's -- the state gears and the per-row flags; the list lives once in `UiScene.h`.
 
 #include "UiScene.h"
@@ -76,7 +76,7 @@ UiLayoutConfig earlyBirdConfig()
     return c;
 }
 
-// One layout CSV row (docs/analysis/FFBE_LAYOUT_FORMAT.md): x,y is the TOP-LEFT in a 640x960 space;
+// One layout CSV row: x,y is the TOP-LEFT in a 640x960 space;
 // w,h the target box scaled per axis; fontSize is non-zero only on label rows.
 struct Row
 {
@@ -99,7 +99,7 @@ struct XmlEl
 };
 
 // PROBE_TREE: node->row (CSV/XML/fallback) + authored frame; "built what we meant" is scriptable (222/226/275,
-// order != paint); NOT a fidelity oracle -- verification_ladder.md §6, FFBE_UI_COMPOSITION_MODEL.md, ../AGENTS.md.
+// order != paint); NOT a fidelity oracle.
 struct NodeProv
 {
     std::string row;     // the layout row name this node came from
@@ -316,7 +316,7 @@ float yOff(const UiLayoutConfig& cfg, const std::string& rowName)
 }
 
 // 3x3 label alignment = the reference point shifted by the MEASURED text width and FONT SIZE (line-height
-// proxy); `LayoutUtils::drawString` 0x1a306ec, table 0x2f34c30 -- docs/notes/ax27_createStringLabelList.md.
+// proxy); `LayoutUtils::drawString` 0x1a306ec, table 0x2f34c30.
 static void applyLabelAlign(int align, float& x, float& y, float measuredWidth, float fontSize)
 {
     switch (align)
@@ -415,7 +415,7 @@ Node* buildRow(Node* host,
             std::find(cfg.listPathRows.begin(), cfg.listPathRows.end(), r.name) != cfg.listPathRows.end();
         if (listPath)
             fs = (fs <= 6.0f ? fs : fs - 5.0f);  // `TextManager::adjustFontSize`: a requested 24 DRAWS 19
-        // Client line metrics + supersampled rasterisation (DEPARTURES.md section 2), `rasterSize(fs)` x
+        // Client line metrics + supersampled rasterisation (DEPARTURES 2), `rasterSize(fs)` x
         // `designScale()`: every measure stays in DESIGN units; SIZE is the row's/spec's, not `adjustFontSize`.
         const float fsRaster = ClientText::rasterSize(fs);
         Label* l             = Label::createWithTTF(text, cfg.fontPath, fsRaster);
@@ -1463,7 +1463,7 @@ bool UiScene::init()
         printf("%s: interactive ON -- ax::PointerEventListener bound (down/up/cancel); tap path\n", tag);
 #else
         // 2.x, RETAINED not dead-deleted: the 2.x checkout is gone, so this branch is unverified on both lines now;
-        // removing the scaffolding is a separate cleanup (QUEUE.md, the touch port).
+        // removing the scaffolding is a separate cleanup (the touch port).
         auto* listener = EventListenerTouchOneByOne::create();
         listener->setSwallowTouches(true);
         listener->onTouchBegan = [this](Touch* t, Event*) -> bool {
@@ -1614,7 +1614,7 @@ bool UiScene::activate(const std::string& nodeName)
     if (nodeName == "btn_close")
     {
         // A visible "dismiss" nudge, not a real close: hiding the popup would leave nothing to click
-        // in a headless/manual session. A real close is scene-flow work (FFBE_SCENE_FLOW.md).
+        // in a headless/manual session. A real close is scene-flow work.
         runAction(Sequence::create(ScaleTo::create(0.08f, 0.96f), ScaleTo::create(0.14f, 1.0f), nullptr));
         printf("PROBE_UI_ACT: %s -> dismiss nudge\n", nodeName.c_str());
         fflush(stdout);
@@ -1739,7 +1739,7 @@ bool UiScene::setRowFrame(const std::string& rowName, const std::string& frame)
     if (!SpriteFrameCache::getInstance()->getSpriteFrameByName(frame))
     {
         // Banners are FILES, not atlas frames (`homeBanner_02.png`, no `homeBanner_02_blank.png`), registered by name
-        // (`APK_emulator_work/docs/notes/world_tile_gate.md` §1); `cfg.assetDirs` is the search path.
+        // and `cfg.assetDirs` is the search path.
         if (auto* probe = Sprite::create(frame))
             SpriteFrameCache::getInstance()->addSpriteFrame(probe->getSpriteFrame(), frame);
     }
@@ -2231,7 +2231,7 @@ void UiScene::cancelTouch()
     }
 }
 
-// The MOVE phase: a held control the pointer LEFT is cancelled (graphic restored, nothing fired -- `battle_ui.md`'s
+// The MOVE phase: a held control the pointer LEFT is cancelled (graphic restored, nothing fired -- the
 // slide-off, half a swipe: `InterfaceLayer` 0x1f16828, `onTouchesMoved` 0x1f17688), and travel accrues for UP.
 void UiScene::handlePointerMove(float designX, float designY)
 {

@@ -1,6 +1,6 @@
 // DamageCalc -- the client's own damage arithmetic, ported (`BattleCalc::calcAttack` 0x1b26b44, `calcMagic` 0x1b27e10).
-// Every branch cites the instruction it mirrors; the full reading and the modifier sources are
-// `docs/battle_damage_model.md`, and the verification status is `docs/design/battle/damage_verification.md`.
+// Every branch cites the instruction it mirrors; the full reading, the modifier sources and the
+// verification status are kept with the damage model.
 // The formula: `val = ((coefSum/100)·min(atk,INT_MAX)²·(weapon/100))·lvl/def·rnd/100`, then `floor(val)` (`fcvtms`
 // 0x1e2b694 -- FLOOR, not truncation), then in double two additive percentages, the LB percentage and four
 // multiplicative ones (element coefficient, element resist, equipment, break), each factor computed in FLOAT32 and

@@ -549,7 +549,7 @@ struct GateScreen : UiScreen
             sub->setInputEnabled(on);
     }
 
-    // The client's slide into the dungeon: chrome left, banners right, the header line up (the user's capture).
+    // The client's slide into the dungeon: chrome left, banners right, the header line up (the reference capture).
     void playOut(float dur)
     {
         setInput(false);
@@ -627,7 +627,7 @@ struct GateScreen : UiScreen
 };
 
 // The dungeon list: the 29 fallen trials of area 899. This is `GateDungeonScene`'s content, kept plain while
-// the per-(area,dungeon) plate derivation is open (`vortex.md` §2c; the queue's step 3).
+// the per-(area,dungeon) plate derivation is an open work item (the queue's step 3).
 struct ChamberListScreen : UiScreen
 {
     std::vector<Dungeon> rows;
@@ -1321,7 +1321,7 @@ struct ChallengeScreen : UiScreen
         cfg.buttons = {
             {"mission_challenge_btn_next_offset", "button_middle_mediumlong1.png", "button_middle_mediumlong2.png"}};
         // `setMissionChallengeLayout` calls createStringLabelList for both section labels, so the client's
-        // TextManager::adjustFontSize (max(24,6)-5 = 19) applies (text_rendering.md §1, §18b's List path).
+        // TextManager::adjustFontSize (max(24,6)-5 = 19) applies.
         for (const char* r : {"mission_result_challenge_label_first", "mission_result_challenge_label"})
         {
             auto& ls       = cfg.labelSpecs[r];

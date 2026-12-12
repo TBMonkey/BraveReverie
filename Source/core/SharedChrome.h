@@ -2,7 +2,7 @@
 // The client does not put the top bar in a screen's layout: the base GameScene loads `layout/header/layout_header`
 // into the `UIHeader` singleton (`GameScene::setHeaderLayout`), and `layout/footer/layout_footer` into `UIFooter`
 // (`setFooterLayout`), for EVERY screen. That is why the vortex screen shows the same bar as the hub -- it is the
-// same object, on its own layer slots (header/ticker 104, footer 106, status bar 185: docs/design/runtime/README.md).
+// same object, on its own layer slots (header/ticker 104, footer 106, status bar 185).
 // These helpers append that configuration to any screen's `UiLayoutConfig`, so the definition lives here and not
 // in each screen that happens to want the bar.
 

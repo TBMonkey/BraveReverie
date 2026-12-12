@@ -123,7 +123,7 @@ struct BattleSkillSetRow
 /**
  * One enemy BATTLE UNIT: a parts row placed at its group slot (`BattleState` copies these into its own rows). The
  * monster skill id (`7qxLC5hP`) exists in no decoded table -- `F_MONSTER_SKILL_MST` is not in `mst_decoded/` -- so the
- * referenced rows come from the same JP/Memorial oracle as the rest of the fixture (VINTAGE FLAGGED, `enemy_ai.md`).
+ * referenced rows come from the same JP/Memorial oracle as the rest of the fixture (VINTAGE FLAGGED).
  */
 struct MonsterSkillRow
 {

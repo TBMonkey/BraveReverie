@@ -4,8 +4,6 @@
 // `UserEquipInfoList::shared()`/`getSkinId`, and `UnitUI::setLayout`/`UnitDetailCommonScene::setUnitInfo` take the same
 // pointer. The host used to pass an id and read per-screen knobs for the rest; this is the one place a consumer asks
 // "the unit, as this save has it", so two screens cannot disagree about a level or a skin.
-// Cites `unit_data_layer.md` (getter/address table, fixture convention, what is deliberately not modelled -- skin) and
-// `unit_display.md` §5 (why the display layer needs it).
 
 #pragma once
 
@@ -71,7 +69,7 @@ UnitView unitView(int unitId, long long instanceId);
 /**
  * The unit's TOTAL stat -- `getTotal*` (`getTotalMaxHp` 0x1ba9760 + ATK/DEF/MAG/SPR twins): the level-curve base
  * `unitStatAt` PLUS each equipped item's flat stat, skipped when the master/owned row is missing. `statIndex` 0..5 is
- * the six stats (HP, MP, ATK, DEF, MAG, SPR); -1 = no base. Measured not read (`unit_stat_source.md` §3).
+ * the six stats (HP, MP, ATK, DEF, MAG, SPR); -1 = no base. Measured, not read.
  */
 int unitTotalStat(const UnitView& v, int statIndex);
 // The same fold at an arbitrary level: the card shows each crossed level, and the equipment term is constant.

@@ -1,7 +1,6 @@
 // PrepUi -- the battle-prep screens' shared surface: the two layout families, their atlases, the mission record.
 // Why its own module: the companion picker and the departure page read from the same two shipped families and
 // paint from the same atlases, and both are handed the same mission; one home keeps them from drifting apart.
-// Cites: design/battle_prep/README.md §2-§4 (the chain, the panels, the re-created ground).
 // Not modelled: the area-map widget behind the page (the host draws the shared common ground instead), the
 // server's reinforcement lists, and every number the mission's own MST would carry.
 

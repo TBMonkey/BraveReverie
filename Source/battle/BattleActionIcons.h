@@ -3,8 +3,8 @@
 // source, never drawn as-is). `updateReserveIcon` 0x1b00048 just swaps the cached frame (`battle_com_mini_*`),
 // 2 px up/left of the balloon (0x1b0028c..0x1b002b4), tinted when disabled (turn state we do not have). Both anchor
 // TOP-LEFT (0x2f31d90 = `(0.0f, 1.0f)` via 0x1f1ff0c); this host: bottom-left, y converted. `changeReserveCmdIcon`
-// 0x1b02e48 is the CHANGE -- the one AUTO/REPEAT never reach; cue 86 `se_system_select_abirity` (changed branch only;
-// user's eye: `battle_ui.md` §Input); `.bmb` trio beside `SLB_unit_buffeffect.bmb`. Command ids (getReserveCmdID,
+// 0x1b02e48 is the CHANGE -- the one AUTO/REPEAT never reach; cue 86 `se_system_select_abirity` on the changed
+// branch only; `.bmb` trio beside `SLB_unit_buffeffect.bmb`. Command ids (getReserveCmdID,
 // +0xe38): 0 attack · 1 guard · 2 magic · 3 special · 4 beast(summon) · 5 item · 6 limit
 
 #pragma once

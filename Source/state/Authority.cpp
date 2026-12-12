@@ -1,7 +1,7 @@
-// state/Authority -- the write path. The rules are docs/design/game_state/authority.md's; this file is them.
+// state/Authority -- the write path: the rules, in code.
 //
 // The order is the contract: load, validate everything, apply in memory, then commit. A refusal returns before
-// anything touches the disk, so a bad report cannot leave a half-applied save. The commit is the one in §5:
+// anything touches the disk, so a bad report cannot leave a half-applied save. The commit order:
 // temp in the same directory, fsync, rotate `.bak`, replace, fsync the directory.
 
 #include "Authority.h"

@@ -1,7 +1,7 @@
 // BattleResultReply -- the mission-end body -> `result::Model`, in the client's own token names.
 //
 // The wire is a JSON envelope with 19 top-level keys; the result tokens all sit in the FIRST object of `09HRWXDf`
-// (design/battle_results/mission_end.md). This reader is deliberately narrow: one flat object, no schema, no
+// This reader is deliberately narrow: one flat object, no schema, no
 // layout. A token the client's `MissionResultResponse::readParam` 0x1978fb0 handles but this does not is REPORTED,
 // so the gap is visible rather than silent.
 #pragma once

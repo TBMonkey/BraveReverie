@@ -3,8 +3,7 @@
 // module: the schedulers are data structures, not scene code -- no field, no units, no action queue,
 // no damage calculator. Not modelled here: a phase's own action queue (every phase plays on this
 // action's clock), mode-2 shake (`createEasing`/`shakeLayer2`), and the damage VALUE (the caller's
-// fixture until the calculator exists). Client facts and the cue join's traps: `notes/ax30_audio.md`
-// §the battle-bank join.
+// fixture until the calculator exists).
 
 #include "BattleEffects.h"
 #include "core/Log.h"
@@ -33,7 +32,7 @@ std::mt19937& invokeRng()
 }
 
 // The sourced battle cues: `scripts/se_cue_table.py` walks each `F_EFFECT_GROUP_MST` `1fVZ3rKd` and stages the
-// `(cue, kind)` join via `harness/se_hunt.py` (`notes/ax30_audio.md` §the battle-bank join); a miss: "not sourced".
+// `(cue, kind)` join via `harness/se_hunt.py`; a miss: "not sourced".
 struct SeCue
 {
     int cue  = 0;

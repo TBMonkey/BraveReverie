@@ -76,7 +76,7 @@ float percentEff(float a, float b)
 }
 
 /** `EdgeAnime::existCgs(int)` 0x1ee77d8 on `+0x2f8`. No CGS sheet is loaded here, and the dying/dead pair is
- *  absent from this pack (`battle_ui.md` §the death animation), so id 6 answers false. */
+ *  absent from this pack (the death animation), so id 6 answers false. */
 bool cgsExists(const BattleUnitState&, int /*id*/)
 {
     reportUnported("EdgeAnime::existCgs", "0x1ee77d8");
@@ -1140,7 +1140,7 @@ void initTurnChild(BattleUnitState& u)
     u.maxActionCount = battleRandom::draw(u, u.actMin, u.actMax);  // 0x1b65e50: `getRandom(min, max)`
 }
 
-// ---- procCommand's target-select arm (battle_damage_model.md, the pt=53 row) ----
+// ---- procCommand's target-select arm (the pt=53 row) ----
 
 namespace
 {

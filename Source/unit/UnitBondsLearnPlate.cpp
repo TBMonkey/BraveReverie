@@ -21,7 +21,7 @@ UiScene* UnitBondsLearnPlate::create(const LearnedAbility& learned, const ax::Ve
     cfg.designH     = kDesignH;
     cfg.csvs        = {layout};
     cfg.interactive = false;
-    // §20: the client builds these two via `createStringLabelList` -- `asked − 5` (20 draws 15). Without
+    // The client builds these two via `createStringLabelList` -- `asked − 5` (20 draws 15). Without
     // the list-path flag the host draws the CSV size verbatim and the glyph boxes sit a few px low.
     cfg.listPathRows = {"unit_bonds_master_reward_label", "unit_bonds_master_item_name"};
     cfg.assetDirs    = {

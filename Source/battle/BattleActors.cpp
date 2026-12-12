@@ -73,7 +73,7 @@ const char* actionNameForCgs(int cgsId)
     return "";
 }
 
-// ---- the move phases (`battle_ui.md` §The MOVE phases) ----------------------------------------------
+// ---- the move phases -------------------------------------------------------------------------------
 constexpr int kMoveCgs = 2;  // `changeMoveAnime` (0x1bba8f0) gives cgs 2 for the attack's action types
 
 // The battle canvas' local height: `main_canvas` is 640x960 and the actors are its children. Client positions are
@@ -244,7 +244,7 @@ void BattleActors::stopCycleIfOwned(int slot)
     }
 }
 
-// ---- the movement (`battle_ui.md` §The MOVE phases) --------------------------------------------------
+// ---- the movement ----------------------------------------------------------------------------------
 
 // The ACTION-TYPE gate, `initMove` 0x1bbb368: `1 << (AT+1)` against 0xd6d -> {1,2,4,5,7,9,10} never move.
 static bool isMoveActionType(int actionType)
@@ -1224,7 +1224,7 @@ void BattleActors::tick(float dt, bool hitsPending)
                 dispatchQueued(a, a.queuedCmd);
             continue;
         }
-        // The move phases (`battle_ui.md` §The MOVE phases): 1 dash -> 2 the action -> 3 the return. The end test is
+        // The move phases: 1 dash -> 2 the action -> 3 the return. The end test is
         // the sprite's action count (`loopMoveAction` 0x1bc304c) and, for the action, the CGS end (`EdgeAnime::isEnd`).
         if (a.stage == 1 && a.anime->getNumberOfRunningActions() == 0)
         {

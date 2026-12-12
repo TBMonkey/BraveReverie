@@ -519,7 +519,7 @@ void Page::buildUnitExp(UiSlotHost& host)
     const ax::Vec2 win = {probeResW(), probeResH()};
     if (!drawCommonGround(host, win))
         host.slot(0)->addChild(ax::LayerColor::create(ax::Color32(18, 22, 38, 255), win.x, win.y));
-    // NO top bar on this page: the operator's emulator shows the RESULT sub-header at the very top with the damage
+    // NO top bar on this page: the emulator shows the RESULT sub-header at the very top with the damage
     // button, and none of the rank/NRG/gold/lapis strip. The footer chrome stays (shared chrome band).
     if (UiScene* footer = makeSharedFooter("RESULT_UNITEXP_FOOTER"))
         host.slot(106)->addChild(footer);
@@ -659,7 +659,7 @@ void Page::buildUnitExp(UiSlotHost& host)
                               {"mission_result_unit_exp_hp_num", 6},   {"mission_result_unit_exp_mp_num", 6},
                               {"mission_result_unit_exp_atk_num", 6},  {"mission_result_unit_exp_def_num", 6},
                               {"mission_result_unit_exp_int_num", 6},  {"mission_result_unit_exp_mnd_num", 6}};
-        // §20a: the client draws these with createStringLabelList/drawString -- `asked − 5` (the unit name
+        // The client draws these with createStringLabelList/drawString -- `asked − 5` (the unit name
         // reads 26 in the CSV, 21 drawn). The numeric rows are bitmap labels and are not in this list.
         cardCfg.listPathRows = {"mission_result_unit_exp_unit_name", "mission_result_unit_exp_job_name",
                                 "mission_result_unit_exp_role", "mission_result_unit_exp_limit_name"};
@@ -876,7 +876,7 @@ void Page::buildSummary(UiSlotHost& host)
     cfg.interactive = false;  // the rows are art; only the footer registers tap targets
     cfg.tapTargets  = true;   // ...and those need the listener bound (`addAtlasButton`)
     // The summary's art is ATLAS FRAMES, not files: `abilitybg` + the buttons in `common(.3)`, the repeat badge's
-    // digits in `quest3` (elements.md §3.2). A row resolves only once its atlas is registered.
+    // digits in `quest3`. A row resolves only once its atlas is registered.
     cfg.assetDirs = {
         res::dir("cpk_extract/apk/common/image/ui/common") + "/",
         res::dir("cpk_extract/en/resources/Ver162_resources_tutorial/image/ui/quest") + "/",
@@ -1069,7 +1069,7 @@ void nineSlice(ax::Node* parent,
 }  // namespace
 
 // The payout rows are CODE-built (`setLayoutPoint` 0x244cf94): base = the title row's bottom + 10, then gil +25,
-// unit EXP block +55, rank EXP +135; captions x=40, values x=420, font 22 (elements.md §3.6).
+// unit EXP block +55, rank EXP +135; captions x=40, values x=420, font 22.
 void Page::buildPointRows()
 {
     if (_page == nullptr)
@@ -1106,7 +1106,7 @@ void Page::buildPointRows()
         {"Rank EXP", std::to_string(_model.userExp()), w24 + 135.0f},
     };
     // The panel is the `result_summary_point_bg` box drawn as the `result2_bg_*` nine-slice, and every line sits on an
-    // `element_bg.png` bar -- both code-drawn in `setLayoutPoint` (elements.md §3.6).
+    // `element_bg.png` bar -- both code-drawn in `setLayoutPoint`.
     const std::string winDir =
         res::dir("cpk_extract/common_lang/resources/Ver101_resources_common_pretutorial/image/ui/window") + "/";
     ax::Rect panel;
@@ -1246,7 +1246,7 @@ void Page::buildFooterButtons(UiScene& rows, bool companionLine)
                 _page->addChild(sub);
             }
     }
-    // Green is the operator's colour call from the emulator: the two frames `setRematchBtn`'s strings carry are both
+    // Green is a colour call from the emulator: the two frames `setRematchBtn`'s strings carry are both
     // blue, and the green pair exists in the same atlas -- matched to the observation, not to a recovered branch.
     _nextBtn = button("result_next_btn_offset", "result_next_btn", "TO_NEXT", "commonR_btnM_bg-green-off.png",
                       "commonR_btnM_bg-green-on.png", 100.0f);
@@ -1318,7 +1318,7 @@ void Page::buildItemRows()
     if (_page == nullptr || !_page->layoutRect("result_summary_item_title_bg", titleBg))
         return;
     // Both title rows are DEAD CSV: the client reads the plate's y and never draws it, and the text row is never
-    // given a string -- ours printed its row name, which is the extra title the operator saw.
+    // given a string -- ours printed its row name, which is the extra title seen in the emulator.
     _page->setRowVisible("result_summary_item_title_bg", false);
     _page->setRowVisible("result_summary_item_title_text", false);
     const float top = probeResH() - titleBg.origin.y - titleBg.size.height;  // the row's top, in design space
