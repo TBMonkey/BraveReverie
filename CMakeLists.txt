@@ -124,6 +124,7 @@ set(GAME_INC_DIRS
   "${CMAKE_CURRENT_SOURCE_DIR}/Source/party"
   "${CMAKE_CURRENT_SOURCE_DIR}/Source/results"
   "${CMAKE_CURRENT_SOURCE_DIR}/Source/unit"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/equip"
   "${CMAKE_CURRENT_SOURCE_DIR}/Source/home"
   "${CMAKE_CURRENT_SOURCE_DIR}/Source/visioncard"
   "${CMAKE_CURRENT_SOURCE_DIR}/Source/modes"

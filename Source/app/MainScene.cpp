@@ -60,6 +60,7 @@
 #include "results/BattleResultFlow.h"
 #include "results/BattleResultPage.h"
 #include "results/BattleResultProbe.h"  // PROBE_MODE=result: the result forms and their pack state
+#include "equip/EquipSelfCheck.h"       // PROBE_MODE=equipcheck: the gear record + store fixture
 #include "results/BattleResultReply.h"
 #include "HostData.h"     // the data layer: session, player state, UI text, unit index, party
 #include "HomeScene.h"    // the home hub (client scene id 100)
@@ -2427,6 +2428,20 @@ bool MainScene::init()
         // The mode IS the frame loop: without it the scene draws once with the startup camera (a shrunken
         // picture, black margins) and no page tick runs, so the exp countdown and motion are dead.
         scheduleUpdate();
+        return true;
+    }
+
+    // ---- PROBE_MODE=equipcheck: the gear record + store fixture (the test the evidence ledger asks for) ----
+    // Runs and exits -- no scene is built; every check encodes a graded claim from design/units_and_loadouts.md.
+    if (std::string(mode ? mode : "") == "equipcheck")
+    {
+        printf("PROBE: begin\nPROBE: mode        = equipcheck\n");
+        const int rc = equipSelfCheck();
+        printf("PROBE: equipcheck rc=%d\n", rc);
+        fflush(stdout);
+        _director->end();
+        if (rc)
+            std::exit(rc > 0 ? 1 : 0);  // a failing fixture must fail the RUN, not only print
         return true;
     }
 

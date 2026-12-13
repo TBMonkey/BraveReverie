@@ -10,7 +10,7 @@ and none of it is finished.
 | | Where it stands |
 |---|---|
 | Data families | **25 of 39** partly understood · 5 not yet examined · 4 addressed · 5 marked as needing none |
-| Functions engaged | **73** of 3,130 cited by address · 9 ported · 27 decompiled |
+| Functions engaged | **73** of 3,184 cited by address · 9 ported · 27 decompiled |
 | Content set | **2,739** files described · none distributed |
 
 These are the project's own figures. "Addressed" means the format is recovered and something
