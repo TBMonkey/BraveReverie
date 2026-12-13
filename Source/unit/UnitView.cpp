@@ -3,6 +3,7 @@
 // is REPORTED (never trusted, never silently fixed).
 
 #include "UnitView.h"
+#include "VisionCardData.h"
 
 #include <cstdio>
 #include <set>
@@ -108,6 +109,26 @@ UnitView unitView(int unitId, long long instanceId)
         e.owned  = equipIsOwned(itemId);
         v.equip.push_back(e);
     }
+
+    // The linked esper: the ACTIVE deck's slot for this instance holds its beast id (mirroring
+    // `linkBeast`'s deckNo; the held deck stands in). The owned row is what the link resolves through.
+    if (v.instanceId != 0)
+    {
+        int deckNo = activeDeckNo();
+        bool held  = false;
+        for (const PartyDeckMember& m : partyDeck())
+            held = held || m.deckId == deckNo;
+        if (!held && !partyDeck().empty())
+            deckNo = partyDeck().front().deckId;
+        for (const PartyDeckMember& m : partyDeck())
+            if (m.instanceId == v.instanceId && m.deckId == deckNo)
+            {
+                v.beastId = m.beastId;
+                break;
+            }
+    }
+    if (v.beastId != 0)
+        v.beast = ownedBeast(v.beastId);
 
     if (!firstReport(v.instanceId != 0 ? v.instanceId : static_cast<long long>(unitId)))
         return v;
@@ -219,4 +240,90 @@ int unitTotalStatAt(const UnitView& v, int statIndex, int level)
         }
     }
     return static_cast<int>(total);
+}
+
+int equipElementAtkSum(const UnitView& v, int element)
+{
+    int total = 0;
+    if (element < 1 || element > 8)
+        return 0;
+    for (const UnitEquipSlot& e : v.equip)
+        if (e.item != nullptr && e.owned)
+            total += e.item->elemAtk[element - 1];
+    return total;
+}
+
+int equipElementResistSum(const UnitView& v, int element)
+{
+    int total = 0;
+    if (element < 1 || element > 8)
+        return 0;
+    for (const UnitEquipSlot& e : v.equip)
+        if (e.item != nullptr && e.owned)
+            total += e.item->elemResistArr[element - 1];
+    return total;
+}
+
+int equipStatusResistSum(const UnitView& v, int badStateId)
+{
+    if (badStateId < 1 || badStateId > 8)  // slot 8 (+0xd6) stays ctor-zero on 8-value CSVs; outside-map ids read 0
+        return 0;
+    int total = 0;
+    for (const UnitEquipSlot& e : v.equip)
+    {
+        if (e.item == nullptr || !e.owned)
+            continue;
+        total += e.item->statusResistArr[badStateId - 1];
+    }
+    return total;
+}
+
+int visionCardElementResistSum(const UnitView& v, int element)
+{
+    if (element < 1 || element > 8 || v.visionCard == nullptr)
+        return 0;
+    return v.visionCard->elemResistArr[element - 1];
+}
+
+int visionCardStatusResistSum(const UnitView& v, int badStateId)
+{
+    if (badStateId < 1 || badStateId > 8 || v.visionCard == nullptr)  // the equip store's map domain
+        return 0;
+    return v.visionCard->statusResistArr[badStateId - 1];
+}
+
+int beastElementResistSum(const UnitView& v, int elem)
+{
+    if (elem < 1 || elem > 8 || v.beast == nullptr)
+        return 0;
+    int total = beastBoardElementBonus(beastPieces(v.beastId), v.beast->board, elem);
+    if (const BeastItem* master = beastItem(v.beastId, v.beast->rare))
+        total += master->elemResistArr[elem - 1];
+    return total;
+}
+
+int beastStatusResistSum(const UnitView& v, int statusIdx)
+{
+    // Getter index direct (1..8): the beast status getter applies NO bad-state remap (unlike equip/VC).
+    if (statusIdx < 1 || statusIdx > 9 || v.beast == nullptr)
+        return 0;
+    int total = beastBoardStatusBonus(beastPieces(v.beastId), v.beast->board, statusIdx);
+    if (statusIdx <= 8)  // the master array is 8 wide; idx 9 is board-only (the +0x94 ctor-zero slot)
+        if (const BeastItem* master = beastItem(v.beastId, v.beast->rare))
+            total += master->statusResistArr[statusIdx - 1];
+    return total;
+}
+
+int visionCardDeathResistSum(const UnitView& v)
+{
+    return v.visionCard != nullptr ? v.visionCard->deathResist : 0;
+}
+
+int equipDeathResistSum(const UnitView& v)
+{
+    int total = 0;
+    for (const UnitEquipSlot& e : v.equip)
+        if (e.item != nullptr && e.owned)
+            total += e.item->deathResist;
+    return total;
 }

@@ -15,6 +15,7 @@
 #include <vector>
 
 struct BattleUnitState;  // BattleState.h -- the list's owner. Forward-declared: BattleState.h includes THIS header.
+struct EquipForPassive;  // BattlePassives.h -- the resist ladders' proc-76 gate input
 
 /** The client's `BattleUnitBuff` -- one status effect. Field names follow the client's own getters. */
 struct BattleUnitBuff
@@ -166,6 +167,13 @@ public:
     // via `CommonUtils::splitInt`; `BattleUnitPassive::getDebuffResist`) -- ours is the buff term alone.
     int debuffResistPer(int family) const;
 
+    // `BattleUnitBuffList::getElemResist` 0x1b86d3c: four passes over the active list (buff ids
+    // elem+22/+30/+5015/+5023), each float-summing `getParam(0)` with a truncation between passes.
+    float elemResist(int elem) const;
+    // `getCounteractUnitStatusResist` 0x1b87354: the target is `convBuffResistDown(status)` 0x1b733c0
+    // (status 2..9 -> status+221, else 222); any active buff with that id zeroes the status total.
+    bool counteractUnitStatusResist(int statusId) const;
+
     /**
      * `BattleUnit::judgePercent(int)` 0x1bab5cc, read whole: `getRandom(1,100) <= per`, drawn from the unit's
      * own RNG (`[unit+0xe58]`). The host draws from the shared damage RNG so one seed knob (`PROBE_DMG_SEED`)
@@ -271,6 +279,16 @@ long long statTotalWithBuffs(long long total,
                              float equipPer    = 0.0f,
                              float equipPer2   = 0.0f,
                              float badStatePer = 0.0f);
+
+// The resist ladders, in the client's term order: `getTotalElementResist` 0x1bd64ac (no clamp; the
+// TFA gambit tail is unported -- no host state), `getTotalStatusResist` 0x1bd2a64 (clamps split
+// around the counteract zero), `getTotalStatusResistDeath` 0x1bd6a10 (capped at 100).
+int totalElementResist(const BattleUnitState& u,
+                       const BattleUnitBuffList& buffs,
+                       const std::vector<EquipForPassive>& equip,
+                       int elem);
+int totalStatusResist(const BattleUnitState& u, const BattleUnitBuffList& buffs, int statusId);
+int totalStatusResistDeath(const BattleUnitState& u);
 
 // The element terms the two composition functions consume -- the exact per-SLOT values the client's getters
 // return; the walk stays in the lists and `damage_oracle.py`'s `ELEM_GETTERS` stubs the same values, so the

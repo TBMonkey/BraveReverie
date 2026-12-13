@@ -10,6 +10,7 @@
 
 #include "MainScene.h"  // the Axmol umbrella + the AX_PROBE_LINE selection (the project convention)
 
+#include <array>
 #include <string>
 #include <utility>
 #include <vector>
@@ -29,6 +30,15 @@ struct EquipItem
     int physResist = 0;          // `f67khsQZ`, percent -- the damage-cut fields
     int magResist  = 0;          // `Q1qLbx93`
     std::string elementInflict;  // `Jn6BbR2P`
+    std::string extraStatus;     // `zPu2iUK8`, the ":"-gated Death-resist carrier (see below)
+    // Parsed resist/atk arrays (the client's stores): CSV position k is getter element k+1; the atk
+    // bytes are normalized to 0/1 by the setter (cset ne, 0x1c65c50). Filled by parseEquipResistArrays.
+    std::array<int, 8> elemAtk{};
+    std::array<int, 8> elemResistArr{};
+    std::array<int, 8> statusResistArr{};
+    // Death resist short (+0x16e): flag 1 -> vec[1] or 100 when size < 2, else 0 (setExtraStatusValue;
+    // the ladder reads the short signed).
+    int deathResist = 0;
     // `EquipItemMst+0xd8` (`znGsI4f8`) and `+0xda` (`fUnkv59o`), whose conjunction is
     // `isTwoHandOnlyWeapon` 0x1c658f0. `twoHandKnown` is false on an artifact emitted before the columns
     // existed -- the passive modes that need them REFUSE rather than read false.
@@ -54,6 +64,9 @@ struct EquipItem
 
 /** The item master row, or nullptr when the index has no such id -- the caller reports, never invents. */
 const EquipItem* equipItem(int itemId);
+
+/** Parse an item's CSV resist carriers into the arrays above (elemAtk normalized 0/1; deathResist gated). */
+void parseEquipResistArrays(EquipItem& it);
 
 /** How many copies the account holds (`UserEquipItemInfoList::getItemNum`, token `Qy5EvcK1`). The TYPE-21
  * equipment list, not the type-20 bag, and the held count rather than "owned" -- an id worn on a unit is owned

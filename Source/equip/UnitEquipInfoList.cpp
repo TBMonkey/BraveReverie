@@ -200,7 +200,7 @@ void UnitEquipInfoList::addEquipedUserUnitId(int itemId,
                                              int slot)
 {
     // @re[0x1da2eec] UserUnitEquipInfoList::addEquipedUserUnitId
-    // Key = ITEM ID; the token is `<section>-<slot>`; one token per SECTION, a hit replaces it.
+    // Key = ITEM ID, token `<section>-<slot>`: a section hit moves to the NEXT element; a miss appends.
     std::vector<UnitId>& units = index[itemId];
     const UnitId token         = std::to_string(section) + kPartsDive + std::to_string(slot);
     for (UnitId& element : units)
@@ -209,14 +209,12 @@ void UnitEquipInfoList::addEquipedUserUnitId(int itemId,
         if (colon == std::string::npos || element.compare(0, colon, unitId) != 0)
             continue;
         std::vector<std::string> toks = splitOn(element.substr(colon + 1), kListShiftDive);
-        for (std::string& t : toks)
-        {
-            if (std::atoi(t.c_str()) != section)  // matched on the SECTION alone: an upsert, not a duplicate
-                continue;
-            t       = token;
-            element = unitId + kParamDive + join(toks, kListShiftDive);
-            return;
-        }
+        bool hasSection               = false;
+        for (const std::string& t : toks)
+            if (std::atoi(t.c_str()) == section)
+                hasSection = true;
+        if (hasSection)
+            continue;
         toks.push_back(token);
         element = unitId + kParamDive + join(toks, kListShiftDive);
         return;
@@ -251,11 +249,11 @@ void UnitEquipInfoList::removeEquipedUserUnitId(int itemId,
         std::vector<std::string> toks = splitOn(part, kListShiftDive);
         if (std::find(toks.begin(), toks.end(), z) == toks.end())
             continue;
-        // The request string is filled from the flag and `x` BEFORE the token goes: the item id when the
+        // The request string is filled from the flag and `x` BEFORE the token goes: the SECTION when the
         // record's changingEquipFlg is set or `x` is empty, else the unit's whole token list (branch B).
         const UnitEquipInfo* record = getObject(_deckNo, unitId);
         const bool changing         = record && record->getChangingEquipFlg();
-        requestOut                  = changing || x.empty() ? std::to_string(itemId) : part;
+        requestOut                  = changing || x.empty() ? std::to_string(section) : part;
         toks.erase(std::remove(toks.begin(), toks.end(), z), toks.end());
         if (toks.empty())
         {
@@ -299,30 +297,91 @@ void UnitEquipInfoList::removeObject(const UnitId& unitId)
     bucket.erase(unit);
 }
 
+int UnitEquipInfoList::changeEquipItem(const UnitId& unitId,
+                                       int slot,
+                                       int itemType,
+                                       int newItemId,
+                                       int section,
+                                       const UnitId& x)
+{
+    // @re[0x1da4700] UserUnitEquipInfoList::changeEquipItem
+    // The transaction, whole: fetch-or-create, record write, branch-B cleanup, index add; displaced return.
+    UnitEquipInfo* record = getWithCreate(unitId);
+    int displaced         = 0;
+    if (itemType == 0x15)
+        displaced = record->changeEquip(slot, newItemId, section);
+    else if (itemType == 0x16)
+        displaced = record->changeMateria(slot, newItemId, section);
+    if (displaced >= 1)
+    {
+        UnitId requestOut;
+        removeEquipedUserUnitId(displaced, unitId, section, mapForItemType(itemType), x, requestOut, slot);
+        if (!requestOut.empty())
+        {
+            for (const std::string& token : splitOn(requestOut, kListShiftDive))
+            {
+                const std::vector<std::string> parts = splitOn(token, "-");
+                // Ours, not the client's (it reads vec[0]/vec[1] unchecked): a branch-A requestOut (bare
+                // item id) parses to one element; net effect matches (the displaced slot was just written).
+                if (parts.size() < 2)
+                    continue;
+                const int tokSection = std::atoi(parts[0].c_str());
+                const int tokSlot    = std::atoi(parts[1].c_str());
+                if (tokSection == section)  // @re[0x1da4888] b.eq -> skip: the record write handled this section
+                    continue;
+                const std::vector<int>& list =
+                    itemType == 0x15 ? record->getEquipIdList(tokSection) : record->getMateriaIdList(tokSection);
+                for (int i = 0; i < static_cast<int>(list.size()); ++i)
+                    if (list[i] == displaced && i == tokSlot)
+                    {
+                        // (the else is the 0x16 twin: unreachable otherwise -- displaced >= 1 gated entry)
+                        if (itemType == 0x15)
+                            record->changeEquip(i, 0, tokSection);
+                        else
+                            record->changeMateria(i, 0, tokSection);
+                        break;
+                    }
+            }
+        }
+    }
+    if (newItemId >= 1)
+        addEquipedUserUnitId(newItemId, unitId, section, mapForItemType(itemType), x, slot);
+    return displaced;
+}
+
+int UnitEquipInfoList::changeEquip(const UnitId& unitId, int slot, int newItemId, int section, const UnitId& x)
+{
+    return changeEquipItem(unitId, slot, 0x15, newItemId, section, x);  // thunk 0x1da46ec
+}
+
+int UnitEquipInfoList::changeMateria(const UnitId& unitId, int slot, int newItemId, int section, const UnitId& x)
+{
+    return changeEquipItem(unitId, slot, 0x16, newItemId, section, x);  // thunk 0x1da4ad8
+}
+
 void UnitEquipInfoList::removeEquipInfo(const UnitId& unitId)
 {
     // @re[0x1da2c20] UserUnitEquipInfoList::removeEquipInfo
-    // The client clears through changeEquipItem(..., 0); we use the index ops it reaches, since it is unported.
+    // Clears via changeEquipItem(..., 0) per slot (0x1da2d00/2da4); vision/skin clears stay direct (unported).
     UnitEquipInfo* record = getObject(_deckNo, unitId);
     if (record)
     {
-        std::string ignored;
         for (int d = 0; d < static_cast<int>(record->equip().size()); ++d)
             for (int s = 0; s < static_cast<int>(record->equip()[d].size()); ++s)
                 if (record->equip()[d][s] >= 1)
-                    removeEquipedUserUnitId(record->equip()[d][s], unitId, d, _equipIndex[_deckNo], "", ignored, s);
+                    changeEquipItem(unitId, s, 0x15, 0, d, "");
         for (int d = 0; d < static_cast<int>(record->materia().size()); ++d)
             for (int s = 0; s < static_cast<int>(record->materia()[d].size()); ++s)
                 if (record->materia()[d][s] >= 1)
-                    removeEquipedUserUnitId(record->materia()[d][s], unitId, d, _materiaIndex[_deckNo], "", ignored, s);
+                    changeEquipItem(unitId, s, 0x16, 0, d, "");
         if (!record->visionCard().empty())
             removeEquipedUserVisionCardId(record->visionCard(), unitId, _visionCardIndex[_deckNo]);
         for (int i = 0; i < static_cast<int>(record->skinIds().size()); ++i)
             if (record->skinIds()[i] >= 1)
                 removeEquipedUserVisionCardId(std::to_string(record->skinIds()[i]), unitId,
                                               _secondStringIndex[_deckNo]);
+        removeObject(unitId);  // the client's cbz skips it when the record was null (0x1da2c64)
     }
-    removeObject(unitId);
 }
 
 void UnitEquipInfoList::setObject(UnitEquipInfo* record, const UnitId& unitId)
@@ -347,6 +406,41 @@ void UnitEquipInfoList::setObject(UnitEquipInfo* record, const UnitId& unitId)
             addEquipedUserVisionCardId(std::to_string(record->skinIds()[i]), unitId, _secondStringIndex[_deckNo]);
     _owned.push_back(std::unique_ptr<UnitEquipInfo>(record));  // the client's Ref::retain (refcounting, not ours)
     _store[_deckNo][unitId] = record;
+}
+
+UnitEquipInfo* UnitEquipInfoList::getWithCreate(const UnitId& unitId)
+{
+    // @re[0x1da4ef0] UserUnitEquipInfoList::getWithCreate
+    // Deck from the list's own +0xa0; a hit returns as-is; the client's autorelease is not carried (setObject owns).
+    if (UnitEquipInfo* const found = getObject(_deckNo, unitId))
+        return found;
+    UnitEquipInfo* const record = new UnitEquipInfo();
+    setObject(record, unitId);
+    return record;
+}
+
+void UnitEquipInfoList::loadDeck(Deck deck, const std::vector<DeckRow>& rows)
+{
+    // Ours -- built from the client's own pieces: a row becomes the wire shape a record is parsed from
+    // (`1-<id>@3-<id>`) and `setObject` files it under the list's deck (+0xa0), maintaining the four indexes.
+    setDeckNo(deck);
+    for (const DeckRow& row : rows)
+    {
+        std::string wire;
+        for (std::size_t s = 0; s < row.slots.size(); ++s)
+        {
+            if (row.slots[s] < 1)
+                continue;
+            if (!wire.empty())
+                wire += UnitEquipInfo::kSlotSep;
+            wire += std::to_string(s + 1) + UnitEquipInfo::kPairSep + std::to_string(row.slots[s]);
+        }
+        if (wire.empty())
+            continue;  // no gear -- see the header: the index is the fact
+        auto* record = new UnitEquipInfo();
+        record->setEquipInfo(wire);
+        setObject(record, row.instanceId);
+    }
 }
 
 std::map<int, std::vector<UnitEquipInfoList::UnitId>>& UnitEquipInfoList::mapForItemType(int itemType)

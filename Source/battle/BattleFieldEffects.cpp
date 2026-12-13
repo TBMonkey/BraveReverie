@@ -161,6 +161,31 @@ int BattleFieldEffectList::removeByFieldType(int fieldType)
     return static_cast<int>(before - _areas.size());
 }
 
+int BattleFieldEffectArea::elemResist(int elem, int side) const
+{
+    // `getElemResist` 0x1ad7d28: proc-2 entries, `getParam(elem-1, side)` float-summed, truncated here.
+    float total = 0.0f;
+    for (const BattleFieldEffectParam& p : params)
+        if (p.procId == 2)
+            total += static_cast<float>(p.param(elem - 1, side));
+    return static_cast<int>(total);
+}
+
+int BattleFieldEffectList::elemResist(int elem, bool isPlayer) const
+{
+    // `BattleFieldEffectAreaList::getElemResist` 0x1adaf04: include iff type 0, or player+type 1, or
+    // non-player+type 2; `side = !isPlayer`; per-area truncation, NO clamp.
+    const int side = isPlayer ? 0 : 1;
+    int total      = 0;
+    for (const BattleFieldEffectArea& a : _areas)
+    {
+        const bool include = a.fieldType == 0 || (isPlayer && a.fieldType == 1) || (!isPlayer && a.fieldType == 2);
+        if (include)
+            total += a.elemResist(elem, side);
+    }
+    return total;
+}
+
 float BattleFieldEffectList::elemDmgUpPer(int slot, bool isPlayer, bool magic) const
 {
     const int side = isPlayer ? 0 : 1;  // `side = !unit->isPlayerUnit()`

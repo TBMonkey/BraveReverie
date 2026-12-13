@@ -197,6 +197,9 @@ bool AppDelegate::applicationDidFinishLaunching()
     // it applies the report named by PROBE_AUTHORITY_SPEC to PROBE_AUTHORITY_SAVE and exits with the verdict.
     if (const char* mode = std::getenv("PROBE_MODE"); mode && std::string(mode) == "authority")
         std::exit(state::runAuthorityProbe());
+    // PROBE_MODE=equipauth: the equip command, headless (state/Authority). Same discipline.
+    if (const char* mode = std::getenv("PROBE_MODE"); mode && std::string(mode) == "equipauth")
+        std::exit(state::runEquipAuthorityProbe());
 
     // initialize director
     auto director   = Director::getInstance();

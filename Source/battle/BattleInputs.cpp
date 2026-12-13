@@ -10,11 +10,13 @@
 #include <cstdio>
 #include <cstdlib>
 #include <map>
+#include <set>
 #include <sstream>
 
-#include "EquipData.h"      // equipOwnedCount + the item's flat stats / the three damage terms
-#include "UnitAbilities.h"  // unitLearnedAbilities (the shipped half of the ability builder)
-#include "UnitView.h"       // unitView, unitTotalStat
+#include "EquipData.h"                // equipOwnedCount + the item's flat stats / the three damage terms
+#include "equip/UnitEquipInfoList.h"  // the gear store: the client's own wearer count (qualified: another domain)
+#include "UnitAbilities.h"            // unitLearnedAbilities (the shipped half of the ability builder)
+#include "UnitView.h"                 // unitView, unitTotalStat
 #include "party/PrepState.h"
 
 using namespace ax;  // as MainScene.cpp -- the extract names ax:: types unqualified
@@ -252,10 +254,12 @@ BattleInputs resolveBattleInputs(int actedSlot)
                                      : playerDir + "/UserPartyDeckList.tsv (`getCurrentDeckNo` 0x1d7c7a4)"});
     in.rows.push_back({"save deck leader skill: ABSENT", "the save document carries no per-deck leader-skill id (G1)"});
 
-    // The equipment coherence rule 0x1ab4268: `owned - equippedUnits - partyMerged` must not go negative, or the
-    // client STRIPS the excess (EQUIP_REMOVE_CONFIRM); `partyMerged` is not modelled, so this REPORTS.
+    // The coherence rule 0x1ab4268 (`owned - equipped - partyMerged`; the client strips the excess). The
+    // wearer operand is the client's own STORE count now; `wearers` is this battle's slots, a second opinion.
+    UnitEquipInfoList* const store = equipStore();
+    const auto storeDeck           = in.deckNo < 0 ? 0 : static_cast<UnitEquipInfoList::Deck>(in.deckNo);
     std::map<int, int> wearers;
-    int incoherent = 0;
+    int incoherent = 0, differed = 0;
     for (std::size_t i = 0; i < slots.size(); ++i)
     {
         const PartySlot& slot = slots[i];
@@ -310,9 +314,21 @@ BattleInputs resolveBattleInputs(int actedSlot)
             u.total[s]     = unitTotalStat(v, s);
             u.equipFlat[s] = u.total[s] - u.base[s];
         }
-        u.nowHp        = u.total[0];
-        u.nowMp        = u.total[1];
-        u.carrierKnown = false;
+        for (int e = 0; e < 8; ++e)
+        {
+            u.ownElemResist[e]       = v.master.elementResist[e];
+            u.equipVcElemResist[e]   = equipElementResistSum(v, e + 1) + visionCardElementResistSum(v, e + 1);
+            u.beastElemResist[e]     = beastElementResistSum(v, e + 1);
+            u.equipVcStatusResist[e] = equipStatusResistSum(v, e + 1) + visionCardStatusResistSum(v, e + 1);
+            u.beastStatusResist[e]   = beastStatusResistSum(v, e + 1);
+        }
+        for (int id = 1; id <= 8; ++id)
+            u.ownStatusResist[id - 1] = v.master.statusResist[id - 1];  // slot 8 (id 9) stays 0: past the array
+        u.beastStatusResist[8] = beastStatusResistSum(v, 9);            // idx 9 is board-only (no master slot)
+        u.deathResistTerm      = equipDeathResistSum(v) + visionCardDeathResistSum(v);
+        u.nowHp                = u.total[0];
+        u.nowMp                = u.total[1];
+        u.carrierKnown         = false;
         for (const LearnedAbility& a : unitLearnedAbilities(v))
             u.learned.push_back(a.id);
 
@@ -329,31 +345,57 @@ BattleInputs resolveBattleInputs(int actedSlot)
              playerDir + "/UserUnitEquipInfo.tsv + UserEquipItemInfo.tsv (owned counts) + equip_index.tsv (the "
                          "master flats)"});
         in.rows.push_back(
-            {rowText("save slot %d components: friend/beast/card absent -- the total is short by them (G3)", u.slot),
-             "no projected table for the friend level, the esper or the unit's vision card"});
+            {rowText("save slot %d components: friend/card absent, beast join not copied here -- the total is short by "
+                     "them (G3)",
+                     u.slot),
+             "no projected table for the friend level or the unit's vision card (the esper join lives in UnitView)"});
         in.rows.push_back({rowText("save slot %d carrier nowHp/nowMp absent -- the unit enters at full (G7)", u.slot),
                            "the save document's roster rows carry no persistent carrier"});
-        in.rows.push_back(
-            {rowText("save slot %d materia/vision card/beast absent · learned %zu id(s)", u.slot, u.learned.size()),
-             "G3 (no projected table) · unitLearnedAbilities (the shipped acquire rows x rarity/level)"});
+        in.rows.push_back({rowText("save slot %d materia/vision card absent, beast not copied here · learned %zu id(s)",
+                                   u.slot, u.learned.size()),
+                           "G3 (no projected table) · unitLearnedAbilities (the shipped acquire rows x rarity/level)"});
         in.units.push_back(std::move(u));
     }
-    for (const auto& [itemId, count] : wearers)
+    store->setDeckNo(storeDeck);  // `equipItemIndex` is the CURRENT deck's map; never the whole index
+    std::set<int> wornIds;
+    for (const auto& [itemId, _] : wearers)
+        wornIds.insert(itemId);
+    for (const auto& [itemId, _] : store->equipItemIndex())
+        wornIds.insert(itemId);  // the store also knows deck members this battle does not field
+
+    for (int itemId : wornIds)
     {
+        const int fromStore =
+            static_cast<int>(store->wearersOf(0x15, itemId, kProjectedPartyType, storeDeck, {}).size());
+        const int fromParty = wearers.count(itemId) ? wearers[itemId] : 0;
+        const int held      = equipOwnedCount(itemId);
         // Only a count below the wearers is a real excess: an id worn with the type-21 list empty is roster-borne
         // and owned by the union rule (the starter kit). The serve path derives the count as max(#wearers, row)
-        const int held = equipOwnedCount(itemId);
-        if (held > 0 && held < count)
+        if (held > 0 && held < fromStore)
         {
             ++incoherent;
             in.rows.push_back(
-                {rowText("save equip coherence item %d worn by %d unit(s) vs %d held", itemId, count, held),
+                {rowText("save gear coherence item %d worn by %d unit(s) vs %d held", itemId, fromStore, held),
                  "the client would strip the excess (EQUIP_REMOVE_CONFIRM); the save is inconsistent"});
         }
+        if (fromParty != fromStore)
+        {
+            ++differed;
+            in.rows.push_back(
+                {rowText("save gear item %d: the store counts %d wearer(s) in deck %lld, this party %d", itemId,
+                         fromStore, storeDeck, fromParty),
+                 "the store is the save's gear block for this deck, which names instances this battle does not "
+                 "field; a probe or the departure loadout replaces the party -- REPORTED, not resolved"});
+        }
     }
-    in.rows.push_back({rowText("save equip coherence %zu item id(s) worn, %s", wearers.size(),
-                               incoherent == 0 ? "every owned count covers its wearers" : "INCONSISTENT -- see above"),
-                       "`checkEquipCountAddUnitForParty` 0x1ab4268 (partyMerged unmodelled)"});
+    const auto bucket         = store->store().find(storeDeck);
+    const std::size_t records = bucket == store->store().end() ? 0 : bucket->second.size();
+    in.rows.push_back(
+        {rowText("save gear %zu id(s) worn, %zu store record(s) in deck %lld, %s", wornIds.size(), records, storeDeck,
+                 incoherent == 0 ? "every owned count covers its wearers" : "INCONSISTENT -- see above"),
+         "`checkEquipCountAddUnitForParty` 0x1ab4268 at wanted=0 (a static save adds nothing) with the wearers "
+         "from getEquipedUserUnitNumWithPartyType 0x1da7780 -> 0x1da7170; the store is filed per (roster id, deck) "
+         "row by UnitEquipResponse::readParam 0x1971034, with no member check"});
 
     // ---- save: the companion (the sixth slot, flagged in the client) ----
     in.companionId   = load.companionId;

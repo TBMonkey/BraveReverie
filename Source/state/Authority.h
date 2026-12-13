@@ -41,7 +41,25 @@ struct Outcome
 /** Apply a mission report to the slot whose `save.json` lives in `slotDir`; `commit == false` is a dry run. */
 Outcome applyMissionComplete(const std::string& slotDir, const MissionReport& report, bool commit);
 
+/** One equip change, as the client's screen wrapper issues it: slot + item type (0x15 equip, 0x16
+ *  materia), the new item id (0 = clear) and the wearer to steal it from, if any (0 = none). */
+struct EquipItemCommand
+{
+    long long instanceId = 0;
+    int slot             = 0;
+    int itemType         = 0x15;
+    int newItemId        = 0;
+    long long wearerId   = 0;
+};
+
+/** Apply an equip change to the slot's save (active deck, projected party type): validate owned-ness
+ *  and ranges, clear the wearer's slot first (the wrapper's steal), write the slot, commit atomically. */
+Outcome applyEquipChange(const std::string& slotDir, const EquipItemCommand& cmd, bool commit);
+
 /** `PROBE_MODE=authority`: apply `PROBE_AUTHORITY_SPEC` to `PROBE_AUTHORITY_SAVE`; returns the exit code. */
 int runAuthorityProbe();
+
+/** `PROBE_MODE=equipauth`: apply `PROBE_EQUIP_SPEC` to `PROBE_EQUIP_SAVE`; returns the exit code. */
+int runEquipAuthorityProbe();
 
 }  // namespace state

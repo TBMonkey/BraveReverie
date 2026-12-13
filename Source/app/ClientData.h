@@ -9,6 +9,7 @@
 
 #pragma once
 
+#include <array>
 #include <cstddef>
 #include <string>
 #include <vector>
@@ -23,6 +24,47 @@ struct UnitIdentity
     // ATTENUATION, not equality: a non-NV unit skips acquire rows with nvType > 0, an NV unit filters nothing;
     // 0 = non-NV. NOT here: the series root's rarity (`getFirstGetRarity` 0x1dd2a88), deliberately unread.
     int nvType = 0;
+    // The MATERIAL class -- `UnitMst::getUseType` 0x1cf9064 (`ldrb +0x138`, token `2odVXyT8`). 0 = a real
+    // unit, 1 = a stat "pot", 2 = a gil "snapper" (3,257 / 49 / 5 of the 3,311 rows). The roster counts
+    // partition on it: getUnitTypeNormalCount is 0, getUnitTypeOtherCount is 1 or 2.
+    int useType = 0;
+    // `UnitMst+0x100` (`getJoinParty`, token `wSB84Usi`): 1 = the unit may be used in a party. Read by
+    // `UnitMst::isComposable` and by `UserUnitInfoList::isSystemFilter` bits 6 and 8.
+    int joinParty = 1;
+    // The four remaining `UnitMst::isComposable` inputs: the six param-up counts (+0x4e..+0x58, a CSV),
+    // `adjustParamMax` (+0xd8), `adjustMixLbExp` (+0xe0), `affinityType` (+0x1b8).
+    std::string adjustParamUp;
+    int adjustParamMax = 0;
+    int adjustMixLbExp = 0;
+    int affinityType   = 0;
+    // The two affinity entry strings (`9mu4boy7` / `C74EmZ1I`, f[44]/f[45]): slot 0 then slot 1
+    // (`setAffinityInfo` 0x1cf8d1c). Carried as strings like `adjustParamUp`; the converter parses them.
+    std::string affinityInfo;
+    std::string affinityInfo2;
+    // `isUserFilter` arm 20's value: the MINIMUM `getRare()` among the SERIES' non-NeoVision members, or 6 when
+    // every member is NeoVision (nvType 1|2). Derived in `unit_model.py` -- NOT the series root's `rare`.
+    int seriesRarity = 0;
+    // Four magic levels, one per magic type (0 = not usable). `UnitMst::getMagicLevel(i)` is 1-based over the
+    // u16 array at +0x24 that `setMagicLevel` fills from the `5VtY0SIU` CSV, so getMagicLevel(3) is index 2.
+    std::array<int, 4> magicLevels{};
+    // `UnitMst+0x218` (`getLeaderSkillId`), 0 = none. `isHaveLeaderSkill` is exactly `id != 0`.
+    int leaderSkillId = 0;
+    // The class-up ladder, i.e. `SortFilter` arm 25's two predicates already resolved by the mill: does a
+    // F_UNIT_CLASS_UP_MST row exist for this unit's rarity-7 mate (bit 0) and for its NV-shift base (bit 1). The
+    // leaves' gates and their inert date test are folded in -- see `scripts/unit_model.py`.
+    bool has7StarClassUp   = false;
+    bool hasNvShiftClassUp = false;
+    // True only once an artifact actually carried those two columns, so `UnitMasterRow::classUpKnown` can refuse
+    // rather than let a default `false` read as "no class-up row" and hide the unit.
+    bool classUpKnown = false;
+    // Eight element resistances / eight status resistances, straight from the master (values can be negative).
+    // Identified by exact value equality against ExviusReborn for all 3,311 shared ids; the SLOT ORDER and any
+    // clamping are inference (queue_detail).
+    std::array<int, 8> elementResist{};
+    std::array<int, 8> statusResist{};
+    // The unit's ALLOWED EQUIP CATEGORIES as the CSV the master carries (`yY7U9TsP`), e.g.
+    // "1,2,3,9,15,...". `UserUnitInfoList::isUserCategoryFilter` 0x1d86534 intersects it with the filter's ids.
+    std::string equipCategories;
     // The LIMIT BURST the battle ability menu opens with: `UnitMst::setLimitBurstID` 0x1cf95d0 =
     // `str w1,[x0,#0xd0]`, token `PR2HIc71`; the value keys `F_LIMITBURST_MST`, and the display name is
     // `F_TEXT_LIMIT_BURST_NAME`'s `MST_LIMITBURST_NAME_<id>` (both joined into `unit_index.tsv`).
@@ -49,6 +91,8 @@ struct UnitIdentity
     std::string nameEn;
     std::string nameJp;
     std::string series;
+    // The game title (`UnitMst+0x134`, token `taQ69cIx`; 11001 = FFBE): user-filter arm 15's ladder.
+    int gameTitleId = 0;
     std::string assetDir;  // DISCOVERED from `unit_cgg_<id>.csv`, never tabulated
     // The six stat tuples, artifact order: HP, MP, ATK, DEF, MAG(=Intl), SPR(=Mnd). Each holds FOUR values
     // -- slots Min, Max, Ext, OverLimitMax -- of which only the first two are per-unit data this corpus

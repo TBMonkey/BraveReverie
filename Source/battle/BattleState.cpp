@@ -90,6 +90,19 @@ int BattleState::buildPlayerParty(const BattleInputs& inputs)
         s.weaponRangeHi  = in.weaponRangeHi;
         s.equipElements  = in.equipElements;
         s.handCategories = in.handCategories;
+        for (int i = 0; i < 8; ++i)
+        {
+            s.ownElemResist[i]     = in.ownElemResist[i];
+            s.equipVcElemResist[i] = in.equipVcElemResist[i];
+            s.beastElemResist[i]   = in.beastElemResist[i];
+        }
+        for (int i = 0; i < 9; ++i)
+        {
+            s.ownStatusResist[i]     = in.ownStatusResist[i];
+            s.equipVcStatusResist[i] = in.equipVcStatusResist[i];
+            s.beastStatusResist[i]   = in.beastStatusResist[i];
+        }
+        s.deathResistTerm = in.deathResistTerm;
         if (s.hpMax <= 0 || s.mpMax < 0)
             printf("BATTLE: unit %d has no derivable HP/MP at lv %d -- the state carries 0 and says so\n", s.unitId,
                    s.level);
@@ -168,16 +181,30 @@ int BattleState::buildEnemyParty(const BattleInputs& inputs, float canvasH)
         s.slot  = static_cast<int>(_enemies.size()) + 1;
         s.enemy = true;
         // The group row's `order` is 1-based (`Z0EN6jSh`); `getDispOrder` is 0-based.
-        s.dispOrder         = spec.groupOrder > 0 ? spec.groupOrder - 1 : s.slot - 1;
-        s.unitId            = spec.monsterPartId;
-        s.partsNum          = spec.partsNum;
-        s.artId             = spec.artId;
-        s.passiveSetId      = spec.passiveSetId;
-        s.actMin            = spec.actMin;
-        s.actMax            = spec.actMax;
-        s.deadEffect        = spec.deadEffect;  // `3t7pZM5V` -- the dead-effect column
-        s.damageFormula     = spec.damageFormula;
-        s.elemResist        = spec.elemResist;
+        s.dispOrder       = spec.groupOrder > 0 ? spec.groupOrder - 1 : s.slot - 1;
+        s.unitId          = spec.monsterPartId;
+        s.partsNum        = spec.partsNum;
+        s.artId           = spec.artId;
+        s.passiveSetId    = spec.passiveSetId;
+        s.actMin          = spec.actMin;
+        s.actMax          = spec.actMax;
+        s.deadEffect      = spec.deadEffect;  // `3t7pZM5V` -- the dead-effect column
+        s.damageFormula   = spec.damageFormula;
+        s.elemResist      = spec.elemResist;
+        const auto parse8 = [](const std::string& csv, int* out) {
+            std::size_t at = 0;
+            for (int i = 0; i < 8; ++i)
+            {
+                const std::size_t comma = csv.find(',', at);
+                out[i]                  = std::atoi(csv.substr(at, comma - at).c_str());
+                if (comma == std::string::npos)
+                    break;
+                at = comma + 1;
+            }
+        };
+        parse8(spec.elemResist, s.ownElemResist);      // index 0 = element 1 (the parts row's convention)
+        parse8(spec.statusResist, s.ownStatusResist);  // slots by bad-state id - 1; slot 8 stays 0 (its
+                                                       // ctor-zero is proven player-side only; parts ctor unchecked)
         s.damageResists     = spec.damageResists;
         s.attackEffectFrame = spec.attackEffectFrame;
         s.attackDamageFrame = spec.attackDamageFrame;

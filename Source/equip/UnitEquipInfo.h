@@ -1,5 +1,6 @@
 // UnitEquipInfo -- one unit's gear record, lifted whole from `UserUnitEquipInfo` (17 functions).
-// Sections are per deck, `slot-id@slot-id@...` joined by `|`; both slot vectors are ALWAYS six wide
+// Sections are the CALLER's grouping (`slot-id@slot-id@...` joined by `|`), 0 on every path we can see and
+// NOT the deck -- the list files the record by deck. Both slot vectors are ALWAYS six wide
 // (`unitEquiInfoToVector` 0x1aa7658 resizes and zero-fills, so a four-id materia wire leaves 5-6 zero).
 // The record's place in the store (party type / deck / unit) is docs/design/units_and_loadouts.md section 2.
 // Not carried: the client's reference-counted base -- lifetime, not behaviour. The copy ctor's flag reset IS kept.

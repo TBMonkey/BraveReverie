@@ -15,9 +15,11 @@
 #include <string>
 #include <vector>
 
-#include "BattlePassives.h"  // elementCoefficientPer reads the passive lists 91-94
-#include "BattleState.h"     // the owner's fields (the resist gate reads the owner's own list)
-#include "DamageCalc.h"      // `damageDraw1To100()` -- `judgePercent`'s draw, one generator for the whole battle
+#include "BattlePassives.h"      // elementCoefficientPer reads the passive lists 91-94
+#include "BattleState.h"         // the owner's fields (the resist gate reads the owner's own list)
+#include "DamageCalc.h"          // `damageDraw1To100()` -- `judgePercent`'s draw, one generator for the whole battle
+#include "BattleFieldEffects.h"  // the field singleton the element ladder reads
+#include "BattleUnitTick.h"      // `reportUnported` -- the TFA tail's named stand-in
 
 namespace
 {
@@ -465,6 +467,82 @@ void BattleUnitBuffList::decTurn()
 }
 
 // ---- the stat total ------------------------------------------------------------------------------------
+
+float BattleUnitBuffList::elemResist(int elem) const
+{
+    // `getElemResist` 0x1b86d3c: four passes over the ACTIVE list (the ids elem+22/+30/+5015/+5023),
+    // each float-summing `getParam(0)` and truncating to int between passes; returned as float.
+    float total = 0.0f;
+    for (const int id : {elem + 22, elem + 30, elem + 5015, elem + 5023})
+    {
+        float sum = 0.0f;
+        for (const BattleUnitBuff* b : _active)
+            if (b->id == id)
+                sum += static_cast<float>(b->param(0));
+        total += static_cast<float>(static_cast<int>(sum));
+    }
+    return total;
+}
+
+bool BattleUnitBuffList::counteractUnitStatusResist(int statusId) const
+{
+    // `getCounteractUnitStatusResist` 0x1b87354 over `convBuffResistDown` 0x1b733c0: status 2..9 ->
+    // buff status+221, anything else -> 222; an active buff with that id zeroes the status total.
+    const int target = (statusId >= 2 && statusId <= 9) ? statusId + 221 : 222;
+    for (const BattleUnitBuff* b : _active)
+        if (b->id == target)
+            return true;
+    return false;
+}
+
+int totalElementResist(const BattleUnitState& u,
+                       const BattleUnitBuffList& buffs,
+                       const std::vector<EquipForPassive>& equip,
+                       int elem)
+{
+    // `getTotalElementResist` 0x1bd64ac, term order exact: percent stage (ONE truncation), beast,
+    // equip+VC, passive flat, buff float (truncated on the add), field (state >= 0 only). No clamp.
+    const auto at  = [](const int* arr, int e) { return e >= 1 && e <= 8 ? arr[e - 1] : 0; };
+    const int base = at(u.ownElemResist, elem);
+    const int per  = u.passives.elemResistPer(elem);
+    int running =
+        static_cast<int>(calcPercent(static_cast<double>(base), static_cast<float>(per)) + static_cast<double>(base));
+    running += at(u.beastElemResist, elem);
+    running += at(u.equipVcElemResist, elem);
+    running += u.passives.elemResist(elem, equip);
+    running = static_cast<int>(static_cast<float>(buffs.elemResist(elem)) + static_cast<float>(running));
+    if (u.state >= 0)
+        running += BattleFieldEffectList::shared().elemResist(elem, !u.enemy);
+    unitTick::reportUnported("BattleUnit::getTotalElementResist TFA tail",
+                             "0x1bd661c");  // no host TFA/gambit state yet
+    return running;
+}
+
+int totalStatusResist(const BattleUnitState& u, const BattleUnitBuffList& buffs, int statusId)
+{
+    // `getTotalStatusResist` 0x1bd2a64: own (bad-state mapped) + beast (direct idx) + equip+VC +
+    // passive proc 2; upper clamp 100 BEFORE the counteract zero; lower clamp -100 AFTER the tail.
+    const int slot = statusId >= 1 && statusId <= 9 ? statusId - 1 : -1;
+    int running    = slot >= 0 ? u.ownStatusResist[slot] : 0;
+    running += slot >= 0 ? u.beastStatusResist[slot] : 0;
+    running += slot >= 0 ? u.equipVcStatusResist[slot] : 0;
+    running += u.passives.statusResist(statusId);
+    if (running > 100)
+        running = 100;
+    if (buffs.counteractUnitStatusResist(statusId))
+        running = 0;
+    unitTick::reportUnported("BattleUnit::getTotalStatusResist TFA tail", "0x1bd2b80");  // no host TFA/gambit state yet
+    if (running < -100)
+        running = -100;
+    return running;
+}
+
+int totalStatusResistDeath(const BattleUnitState& u)
+{
+    // `getTotalStatusResistDeath` 0x1bd6a10: equip + VC shorts (the snapshot's death term), signed,
+    // capped at 100 above; no lower clamp, no other terms.
+    return u.deathResistTerm > 100 ? 100 : u.deathResistTerm;
+}
 
 long long statTotalWithBuffs(long long total,
                              long long base,

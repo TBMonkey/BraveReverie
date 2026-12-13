@@ -8,8 +8,10 @@
 #include "res/ResourceProvider.h"  // `res::path`: a logical path resolved through the packs
 #include "core/Log.h"              // the structured stream (BOBS_LOG=...)
 
-#include "DamageCalc.h"       // `calcPercent` -- the client's 0x1e2db8c, one home
-#include "party/PrepState.h"  // the departure page's loadout: the party's source when one ran
+#include "DamageCalc.h"               // `calcPercent` -- the client's 0x1e2db8c, one home
+#include "equip/UnitEquipInfoList.h"  // the gear store's container; the loader below is the projection's half
+#include "unit/AffinityInfo.h"        // parseAffinityInfo, for toUnitMasterRow below
+#include "party/PrepState.h"          // the departure page's loadout: the party's source when one ran
 
 #include <algorithm>
 #include <cctype>
@@ -1731,14 +1733,15 @@ const UnitIndex& unitIndex()
                 continue;
             }
             UnitIdentity u;
-            u.found    = true;
-            u.nameEn   = f[1];
-            u.nameJp   = f[2];
-            u.rarity   = std::atoi(f[3].c_str());
-            u.series   = f[4];
-            u.hasEn    = (f[6] == "1");
-            u.assetDir = f[7];  // still the table's path; `unitArtDir` resolves it at the draw site
-            u.hasArt   = !u.assetDir.empty();
+            u.found       = true;
+            u.nameEn      = f[1];
+            u.nameJp      = f[2];
+            u.rarity      = std::atoi(f[3].c_str());
+            u.series      = f[4];
+            u.gameTitleId = std::atoi(f[5].c_str());
+            u.hasEn       = (f[6] == "1");
+            u.assetDir    = f[7];  // still the table's path; `unitArtDir` resolves it at the draw site
+            u.hasArt      = !u.assetDir.empty();
             // Stats + level, emitted AFTER the identity columns so these indices never move:
             //   f[8]=maxLv  f[9]=growthType  f[10]=materiaCnt  f[11]=expPatternID  f[12..17]=the six stats
             if (f.size() >= 18)
@@ -1783,6 +1786,73 @@ const UnitIndex& unitIndex()
             //   description for the same reason as every other append: an older emit cannot mis-assign it.
             if (f.size() >= 32)
                 u.dropCheckCnt = std::max(0, std::atoi(f[31].c_str()));
+            //   f[32] = the material class (`UnitMst+0x138`, `2odVXyT8`) -- appended last, same reason.
+            if (f.size() >= 33)
+                u.useType = std::atoi(f[32].c_str());
+            //   f[33] = the equip-category CSV (`yY7U9TsP`) -- appended after useType, same rule.
+            if (f.size() >= 34)
+                u.equipCategories = f[33];
+            //   f[34] = `joinParty` (`UnitMst+0x100`, `wSB84Usi`) -- appended after equipCategories, same rule.
+            if (f.size() >= 35)
+                u.joinParty = std::atoi(f[34].c_str());
+            //   f[35..38] = the remaining isComposable inputs, appended in the same rule: the six param-up
+            //   counts as the CSV the table carries, then adjustParamMax, adjustMixLbExp, affinityType.
+            if (f.size() >= 39)
+            {
+                u.adjustParamUp  = f[35];
+                u.adjustParamMax = std::atoi(f[36].c_str());
+                u.adjustMixLbExp = std::atoi(f[37].c_str());
+                u.affinityType   = std::atoi(f[38].c_str());
+            }
+            //   f[39] = the series rarity the user-filter's arm 20 compares (derived; see ClientData.h).
+            if (f.size() >= 40)
+                u.seriesRarity = std::atoi(f[39].c_str());
+            //   f[40] = four magic levels, one per magic type, as the CSV the table carries.
+            //   f[41] = the leader-skill id (0 = none).
+            if (f.size() >= 42)
+                u.leaderSkillId = std::atoi(f[41].c_str());
+            //   f[42], f[43] = the eight element and eight status resistances (CSVs; negatives are meaningful).
+            if (f.size() >= 44)
+            {
+                for (auto [col, dest] : {std::pair{42, &u.elementResist}, std::pair{43, &u.statusResist}})
+                {
+                    std::size_t at = 0;
+                    for (int slot = 0; slot < 8; ++slot)
+                    {
+                        const std::size_t comma = f[col].find(',', at);
+                        (*dest)[slot]           = std::atoi(f[col].substr(at, comma - at).c_str());
+                        if (comma == std::string::npos)
+                            break;
+                        at = comma + 1;
+                    }
+                }
+            }
+            //   f[44], f[45] = the two affinity entry strings (slot 0, slot 1): `9mu4boy7` / `C74EmZ1I`.
+            if (f.size() >= 46)
+            {
+                u.affinityInfo  = f[44];
+                u.affinityInfo2 = f[45];
+            }
+            //   f[46], f[47] = arm 25's class-up flags; their presence sets `classUpKnown`, so an older artifact
+            //   makes the arm refuse instead of reading a default `false` as "no class-up row".
+            if (f.size() >= 48)
+            {
+                u.has7StarClassUp   = f[46] != "0" && !f[46].empty();
+                u.hasNvShiftClassUp = f[47] != "0" && !f[47].empty();
+                u.classUpKnown      = true;
+            }
+            if (f.size() >= 41)
+            {
+                std::size_t at = 0;
+                for (int slot = 0; slot < 4; ++slot)
+                {
+                    const std::size_t comma = f[40].find(',', at);
+                    u.magicLevels[slot]     = std::atoi(f[40].substr(at, comma - at).c_str());
+                    if (comma == std::string::npos)
+                        break;
+                    at = comma + 1;
+                }
+            }
             out.order.push_back(f[0]);
             out.byId[f[0]] = u;
         }
@@ -1798,6 +1868,71 @@ UnitIdentity lookupUnit(int unitId)
     const auto& ix = unitIndex();
     const auto it  = ix.byId.find(std::to_string(unitId));
     return it == ix.byId.end() ? UnitIdentity{} : it->second;
+}
+
+// The converter (units_and_loadouts.md section 8a step 1). A lookup miss refuses: the client's miss
+// is null (objectForKey 0x2b26824). The zero-maxLv refusal is a host guard (the client's byte is unwritten).
+std::optional<UnitMasterRow> toUnitMasterRow(int unitId, const UnitIdentity& u)
+{
+    if (!u.found || (u.maxLv & 0xff) == 0)
+        return std::nullopt;
+
+    const auto byteOf = [](int v) { return v & 0xff; };  // readParam: `atoi` then `strb`, read by `ldrb`
+
+    UnitMasterRow m;
+    m.unitId            = unitId;
+    m.unitType          = byteOf(u.useType);         // +0x138
+    m.rarity            = byteOf(u.rarity);          // +0x84
+    m.nvType            = u.nvType;                  // +0x210 (int32)
+    m.joinParty         = byteOf(u.joinParty);       // +0x100
+    m.maxLv             = byteOf(u.maxLv);           // +0x85
+    m.affinityType      = byteOf(u.affinityType);    // +0x1b8
+    m.adjustParamMax    = byteOf(u.adjustParamMax);  // +0xd8
+    m.adjustMixLbExp    = u.adjustMixLbExp;          // +0xe0 (int32)
+    m.leaderSkillId     = u.leaderSkillId;           // +0x218 (int32)
+    m.gameTitleId       = u.gameTitleId;             // +0x134 (int32)
+    m.seriesRarity      = u.seriesRarity;            // derived (unit_model.py), not a master field
+    m.magicLevels       = u.magicLevels;
+    m.has7StarClassUp   = u.has7StarClassUp;
+    m.hasNvShiftClassUp = u.hasNvShiftClassUp;
+    m.classUpKnown      = u.classUpKnown;
+
+    // The six param-up counts (+0x4e..+0x58): toVector<short> on ',', strh-stored over the ctor zeros.
+    // Ours caps at six where the client copies on into +0x5a; the corpus carries exactly six.
+    const auto counts = splitOn(u.adjustParamUp, ',');
+    for (std::size_t i = 0; i < m.adjustParamUp.size() && i < counts.size(); ++i)
+        m.adjustParamUp[i] = static_cast<short>(std::atoi(counts[i].c_str()));
+
+    // Equip categories: the client folds the CSV to a bitmask (1 << id, getEquipCategoriesBit
+    // 0x1972bb4); the row holds the decoded ids, which the corpus tops at 60 -- lossless as a list.
+    for (const std::string& tok : splitNonEmpty(u.equipCategories, ','))
+        m.equipCategories.push_back(std::atoi(tok.c_str()));
+
+    // Role ids: splitInt on ',', the handler drops ids < 1 (cmp 0x1972900) and addIdRole's gate --
+    // the ctor's +0x22 short is 3 (strh 0x1cf70f4) -- stops the push at three entries.
+    for (const std::string& tok : splitNonEmpty(u.roleIds, ','))
+    {
+        const int id = std::atoi(tok.c_str());
+        if (id >= 1 && m.roleIds.size() < 3)
+            m.roleIds.push_back(id);
+    }
+
+    // The affinity pair: two nullable slots client-side (empty or invalid -> null, setAffinityInfo
+    // 0x1cf8d1c). Slot 1 is unreachable when slot 0 is null: getAffinityInfo's count gates it (0x1cf8e24).
+    const auto slot = [](const std::string& s) {
+        const UnitAffinityInfo info = parseAffinityInfo(s);
+        return isValidAffinityInfo(info) ? info : UnitAffinityInfo{};
+    };
+    m.affinity = {slot(u.affinityInfo), slot(u.affinityInfo2)};
+    if (m.affinity[0].itemType == 0)  // a valid entry never has itemType 0 (isValidAffinityInfo)
+        m.affinity[1] = UnitAffinityInfo{};
+
+    return m;
+}
+
+std::optional<UnitMasterRow> lookupUnitMasterRow(int unitId)
+{
+    return toUnitMasterRow(unitId, lookupUnit(unitId));
 }
 
 // ---- the party: resolved from data, never a literal table (the version axis's first rule) ----
@@ -1846,6 +1981,7 @@ const std::vector<PartyDeckMember>& partyDeck()
             m.dispOrder  = std::atoi(cell("dispOrder").c_str());
             m.instanceId = std::atoll(cell("instanceId").c_str());
             m.unitId     = std::atoi(cell("unitId").c_str());
+            m.beastId    = std::atoi(cell("beastId").c_str());  // absent column reads 0 (pre-beast artifacts)
             out.push_back(m);
         }
         return out;
@@ -1865,6 +2001,40 @@ int activeDeckNo()
 {
     const std::string v = playerState().str("UserPartyDeckList", "currentDeckNo", "");
     return v.empty() ? -1 : std::atoi(v.c_str());
+}
+
+UnitEquipInfoList* equipStore()
+{
+    // The table is the projection's flattened party type and deck -- the pair the client's count reads. A row the
+    // deck's map lacks falls back to the roster's legacy `equipment` block (0 rows in the nine shipped slots).
+    const std::string path = res::file(playerState().dir, "UserUnitEquipInfo.tsv");
+    std::map<long long, std::map<std::string, std::string>> rows;
+    const long long read = loadRowTable(path, rows);
+
+    UnitEquipInfoList* const list = UnitEquipInfoList::shared(kProjectedPartyType);
+    list->removeAllObjects();  // invalidation = rebuild: the fixture, the battle and the (future) equip screen share one
+
+    std::vector<UnitEquipInfoList::DeckRow> deckRows;
+    deckRows.reserve(rows.size());
+    for (const auto& [instance, fields] : rows)
+    {
+        UnitEquipInfoList::DeckRow row;
+        row.instanceId = std::to_string(instance);
+        for (std::size_t slot = 0; slot < row.slots.size(); ++slot)
+        {
+            const auto it = fields.find("slot" + std::to_string(slot + 1));
+            if (it != fields.end())
+                row.slots[slot] = std::atoi(it->second.c_str());
+        }
+        deckRows.push_back(std::move(row));
+    }
+    const int deck   = activeDeckNo();
+    const auto filed = deck < 0 ? 0 : static_cast<UnitEquipInfoList::Deck>(deck);
+    list->loadDeck(filed, deckRows);
+    const auto bucket = list->store().find(filed);
+    printf("EQUIPSTORE: %lld row(s) read, %zu worn record(s) at party type %d deck %lld <- %s\n", read,
+           bucket == list->store().end() ? 0 : bucket->second.size(), kProjectedPartyType, filed, path.c_str());
+    return list;
 }
 
 std::vector<PartySlot> resolveParty(std::size_t want, int actedSlot, std::string* source, int missionId)
@@ -1983,11 +2153,21 @@ std::vector<PartySlot> resolveParty(std::size_t want, int actedSlot, std::string
             return slot.instanceId != 0 ? m.instanceId == slot.instanceId : m.unitId == id;
         };
         const auto& deck = partyDeck();
-        const auto it    = std::find_if(deck.begin(), deck.end(), match);
+        int slotDeckNo   = activeDeckNo();
+        bool anyHeld     = false;
+        for (const PartyDeckMember& m : deck)
+            anyHeld = anyHeld || m.deckId == slotDeckNo;
+        if (!anyHeld && !deck.empty())
+            slotDeckNo = deck.front().deckId;  // no held member in the current deck: the held deck stands in
+        const auto it = std::find_if(deck.begin(), deck.end(), match);
         if (it != deck.end())
         {
             slot.memberType = it->memberType;
             slot.dispOrder  = it->dispOrder;
+            // The beast link alone is active-deck-scoped (the client's linkBeast); tagging is not.
+            for (const PartyDeckMember& m : deck)
+                if (m.instanceId == slot.instanceId && slot.instanceId != 0 && m.deckId == slotDeckNo)
+                    slot.beastId = m.beastId;
         }
         else
         {

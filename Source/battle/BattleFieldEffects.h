@@ -42,6 +42,9 @@ struct BattleFieldEffectArea
     /** `BattleFieldEffectArea::getElemPhysicsDmgUpPer(slot, side)` 0x1ad81d0 / the magic twin 0x1ad8264: a
      *  FLOAT sum over the params whose procId is 10 (physics) / 11 (magic). No clamp here. */
     float elemDmgUpPer(int slot, int side, bool magic) const;
+    /** `BattleFieldEffectArea::getElemResist` 0x1ad7d28: proc-2 entries, `getParam(elem-1, side)`
+     *  float-summed and truncated to int here (per area); no clamp. */
+    int elemResist(int elem, int side) const;
     /** `getPhysicsDmgUpPer(side)` 0x1ad8020 / magic 0x1ad80b0: `getParam(0, side)` summed as **int**
      *  (truncated per area), over EVERY param -- the element getters' proc filter does not apply. */
     int dmgUpPer(int side, bool magic) const;
@@ -72,6 +75,11 @@ public:
      * include an area iff `fieldType == 0`, or a player unit and type 1, or a non-player and type 2; sum that slot's
      * float and return `min(sum, 10000.0f)` (0x1adb6e0). So types 1/2 pin the side. */
     float elemDmgUpPer(int slot, bool isPlayer, bool magic) const;
+
+    /** `BattleFieldEffectAreaList::getElemResist` 0x1adaf04: the same include walk as `elemDmgUpPer`
+     *  (type 0 always; type 1 player-only; type 2 non-player-only), `side = !isPlayer`, per-area
+     *  truncation, NO clamp (unlike the damage-up family's 10000). */
+    int elemResist(int elem, bool isPlayer) const;
 
     /** `getPhysicsDmgUpPer(BattleUnit*)` 0x1adb358 / magic 0x1adb444: the same walk, int accumulation with a
      *  per-area truncation, clamped at **9999** (0x1adb414-0x1adb424) -- a different clamp from the element

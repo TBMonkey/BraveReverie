@@ -130,15 +130,15 @@ int equipSelfCheck()
         list->addEquipedUserUnitId(302000100, "A", 0, idx, "", 0);
         check("equip index: first item of a unit", idx[302000100].size() == 1 && idx[302000100][0] == "A:0-0");
         list->addEquipedUserUnitId(302000100, "A", 0, idx, "", 3);
-        check("equip index: same SECTION UPDATES the slot, no duplicate",
-              idx[302000100].size() == 1 && idx[302000100][0] == "A:0-3");
+        check("equip index: same section APPENDS a new element (no replace)",
+              idx[302000100].size() == 2 && idx[302000100][0] == "A:0-0" && idx[302000100][1] == "A:0-3");
         list->addEquipedUserUnitId(302000100, "A", 2, idx, "", 0);
-        check("equip index: a second section APPENDS a token", idx[302000100][0] == "A:0-3,2-0");
+        check("equip index: a second section APPENDS a token to the first element", idx[302000100][0] == "A:0-0,2-0");
         list->addEquipedUserUnitId(404000200, "A", 0, idx, "", 1);
         check("equip index: a second item id is a second key", idx[404000200][0] == "A:0-1");
         list->addEquipedUserUnitId(302000100, "B", 0, idx, "", 0);
-        check("equip index: a second unit is a second element",
-              idx[302000100].size() == 2 && idx[302000100][1] == "B:0-0");
+        check("equip index: a second unit is a third element",
+              idx[302000100].size() == 3 && idx[302000100][2] == "B:0-0");
         check("equip index: keyed by ITEM ID, never by the item TYPE",
               idx.count(302000100) == 1 && idx.count(0x15) == 0 && idx.count(0x16) == 0);
     }
@@ -154,7 +154,7 @@ int equipSelfCheck()
         list->removeEquipedUserUnitId(302000100, "A", 0, idx, "", request, 0);
         check("remove: the token leaves, the rest of the element stands",
               idx[302000100].size() == 1 && idx[302000100][0] == "A:1-1");
-        check("remove: the request string carries the removed ITEM ID", request == "302000100");
+        check("remove: the request string carries the removed SECTION", request == "0");
         list->removeEquipedUserUnitId(302000100, "A", 1, idx, "", request, 1);
         check("remove: emptying the element erases the item-id key", idx.count(302000100) == 0);
 
@@ -259,6 +259,7 @@ int equipSelfCheck()
     // 15. The party-type-wide wearer list: one deck of one party type, minus the excluded ids, temporary restored.
     {
         UnitEquipInfoList* list = UnitEquipInfoList::shared(1);
+        list->removeAllObjects();
         list->setDeckNo(0);
         list->addEquipedUserUnitId(302000100, "A", 0, list->mapForItemType(0x15), "", 0);
         list->addEquipedUserUnitId(302000100, "B", 0, list->mapForItemType(0x15), "", 1);
@@ -281,6 +282,105 @@ int equipSelfCheck()
         list->wearersOf(0x15, 302000100, 1, 0, {});
         check("wearersOf: the temporary instance is RESTORED", UnitEquipInfoList::temporary() == savedTemp);
         UnitEquipInfoList::setTemporaryInstance(nullptr);
+    }
+
+    // 16. loadDeck: the projection's rows in, records and indexes out -- through the client's own parser.
+    {
+        UnitEquipInfoList* list = UnitEquipInfoList::shared(1);
+        list->removeAllObjects();
+        std::vector<UnitEquipInfoList::DeckRow> rows(3);
+        rows[0].instanceId = "1000";
+        rows[0].slots[0]   = 302000100;  // slot 1
+        rows[0].slots[4]   = 405000200;  // slot 5
+        rows[1].instanceId = "1001";
+        rows[1].slots[0]   = 302000100;
+        rows[2].instanceId = "1002";  // wears nothing: no record, because the index is the fact
+        list->loadDeck(0, rows);
+        check("loadDeck: one record per row that wears something, at (deck, instance)",
+              list->getObject(0, "1000") != nullptr && list->getObject(0, "1001") != nullptr &&
+                  list->getObject(0, "1002") == nullptr);
+        check("loadDeck: the row's 1-based slots land at the record's 0-based positions",
+              list->getObject(0, "1000")->equip()[0][0] == 302000100 &&
+                  list->getObject(0, "1000")->equip()[0][4] == 405000200);
+        check("loadDeck: the reverse index is built by setObject",
+              list->equipedUserUnitNum(0x15, 302000100) == 2 &&
+                  list->wearersOf(0x15, 405000200, 1, 0, {}) == std::vector<UnitEquipInfoList::UnitId>{"1000"});
+        list->loadDeck(1, {});
+        check("loadDeck: another deck of the same party type counts zero",
+              list->equipedUserUnitNum(0x15, 302000100) == 0);
+        list->removeAllObjects();
+        list->setDeckNo(0);
+    }
+
+    // 17. getWithCreate: the record is materialised in the CURRENT deck, once, and it starts empty.
+    {
+        UnitEquipInfoList* list = UnitEquipInfoList::shared(1);
+        list->removeAllObjects();
+        list->setDeckNo(0);
+        UnitEquipInfo* const made = list->getWithCreate("1000");
+        check("getWithCreate: an unknown unit gets an EMPTY record in the current deck",
+              made != nullptr && made->equip().size() == 1 && made->equip()[0].empty() &&
+                  list->getObject(0, "1000") == made);
+        check("getWithCreate: a second call returns the SAME record", list->getWithCreate("1000") == made);
+        check("getWithCreate: an empty record indexes nothing", list->equipedUserUnitNum(0x15, 302000100) == 0);
+        UnitEquipInfo* const other = (list->setDeckNo(1), list->getWithCreate("1000"));
+        check("getWithCreate: the deck is the list's current one, so deck 1 gets its own record",
+              other != made && list->getObject(0, "1000") == made);
+        list->removeAllObjects();
+        list->setDeckNo(0);
+    }
+
+    // 17. changeEquipItem: the transaction whole -- displaced return, index agreement, clear, auto-create,
+    // invalid type, branch-B cleanup, steal-token replace (the screen wrapper's clear is not this fn's).
+    {
+        UnitEquipInfoList* list = UnitEquipInfoList::shared(1);
+        list->removeAllObjects();
+        list->setDeckNo(0);
+        UnitEquipInfo* rec = list->getWithCreate("U1");
+        rec->changeEquip(0, 111, 0);
+        rec->changeEquip(1, 222, 0);
+        list->addEquipedUserUnitId(111, "U1", 0, list->mapForItemType(0x15), "", 0);
+        list->addEquipedUserUnitId(222, "U1", 0, list->mapForItemType(0x15), "", 1);
+        const int displaced = list->changeEquipItem("U1", 0, 0x15, 333, 0, "");
+        check("changeEquipItem: returns the displaced id", displaced == 111);
+        check("changeEquipItem: record and index agree after replace", rec->getEquipIdList(0)[0] == 333 &&
+                                                                           list->equipedUserUnitNum(0x15, 111) == 0 &&
+                                                                           list->equipedUserUnitNum(0x15, 333) == 1);
+        const int cleared = list->changeEquipItem("U1", 0, 0x15, 0, 0, "");
+        check("changeEquipItem: clear (newId 0) displaces and adds nothing",
+              cleared == 333 && rec->getEquipIdList(0)[0] == 0 && list->equipedUserUnitNum(0x15, 333) == 0);
+        check("changeEquipItem: missing record is auto-created",
+              list->changeEquipItem("U2", 2, 0x15, 444, 0, "") == 0 && list->getObject(0, "U2") != nullptr &&
+                  list->getObject(0, "U2")->getEquipIdList(0)[2] == 444);
+        const int badType = list->changeEquipItem("U1", 1, 0x99, 555, 0, "");
+        check("changeEquipItem: invalid type leaves the record, returns 0, adds to the materia map",
+              badType == 0 && rec->getEquipIdList(0)[1] == 222 && list->equipedUserUnitNum(0x16, 555) == 1 &&
+                  list->equipedUserUnitNum(0x15, 555) == 0);
+        // Branch-B cleanup (cross-section): U1 wears 777 at section0-slot1 and section1-slot2; changing
+        // section0-slot1 with x non-empty and the flag clear hands back the whole token list.
+        rec->changeEquip(1, 777, 0);
+        rec->changeEquip(2, 777, 1);
+        list->mapForItemType(0x15)[777] = {"U1:0-1,1-2"};  // white-box: the add upsert keeps one token per section
+        rec->setChangingEquipFlg(false);
+        const int stolen = list->changeEquipItem("U1", 1, 0x15, 888, 0, "wearer");
+        // At 0x1da4888 the client skips the token whose section matches the call and zeroes the OTHER
+        // section's copy; its index token then goes stale (the cleanup touches the record only).
+        check("changeEquipItem: branch-B cleanup zeroes the other section's copy",
+              stolen == 777 && rec->getEquipIdList(1)[2] == 0 && rec->getEquipIdList(0)[1] == 888 &&
+                  list->equipedUserUnitNum(0x15, 777) == 1);
+        // Steal-token replace: re-adding the same item at another slot replaces the index token; the
+        // record's old slot is cleared by the screen wrapper (removeUnitEquipFirst), not by this fn.
+        list->changeEquipItem("U1", 4, 0x15, 888, 0, "");
+        // The bare transaction appends a SECOND element for the same item (the wrapper's
+        // removeUnitEquipFirst is what clears the old slot in the client flow -- not this fn).
+        check("changeEquipItem: re-adding the same item appends a second element",
+              list->equipedUserUnitNum(0x15, 888) == 2 && rec->getEquipIdList(0)[4] == 888 &&
+                  rec->getEquipIdList(0)[1] == 888 && list->mapForItemType(0x15)[888].size() == 2 &&
+                  list->mapForItemType(0x15)[888][0] == "U1:0-1" && list->mapForItemType(0x15)[888][1] == "U1:0-4");
+        check("changeEquipItem: out-of-range slot returns -1 (host guard U-15); the index add still runs",
+              list->changeEquipItem("U1", 6, 0x15, 9, 0, "") == -1 && list->equipedUserUnitNum(0x15, 9) == 1);
+        list->removeAllObjects();
+        list->setDeckNo(0);
     }
 
     std::printf("EQUIPCHECK: %d failure(s)\n", g_fail);

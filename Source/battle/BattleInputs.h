@@ -53,7 +53,7 @@ struct BattleUnitInput
     std::vector<int> equip;           // 6 slots, 0 = empty; `UserUnitEquipInfoList`
     std::vector<int> materia;         // 4 slots, 0 = empty -- no projected table yet (G3)
     int visionCard = 0;               // the unit's card -- no projected table yet (G3)
-    int beastId = 0, beastLevel = 0;  // the esper -- `F_BEAST_MST` ships, the join does not (G3)
+    int beastId = 0, beastLevel = 0;  // the esper -- the deck join ships in UnitView/PartySlot; this copy does not (G3)
     // The stat components, index HP/MP/ATK/DEF/MAG/SPR: the client sums five contributions at read time.
     long long base[6]       = {};    // the level curve (`unitStatAt`), the served BASE standing in
     long long equipFlat[6]  = {};    // the equipped items' flat stats (owned slots only)
@@ -71,7 +71,16 @@ struct BattleUnitInput
     int weaponRangeLo = 0, weaponRangeHi = 0;  // the first equipped item with a hit range (`u2I6pR9T`)
     std::vector<int> equipElements;            // `Jn6BbR2P` positions i = element i+1, deduped
     std::vector<int> handCategories;           // slots 1..2's item categories, deduped
-    bool acted = false;                        // `PROBE_ACTED_SLOT` -- a viewing probe, named as such in the provenance
+    // The resist snapshot the getTotal* ladders read (filled from the UnitView at the handover, copied
+    // to the state at spawn -- see BattleState.h for the index conventions of each array).
+    int ownElemResist[8]       = {};
+    int ownStatusResist[9]     = {};
+    int equipVcElemResist[8]   = {};
+    int equipVcStatusResist[9] = {};
+    int beastElemResist[8]     = {};
+    int beastStatusResist[9]   = {};
+    int deathResistTerm        = 0;
+    bool acted                 = false;  // `PROBE_ACTED_SLOT` -- a viewing probe, named as such in the provenance
 };
 
 /**

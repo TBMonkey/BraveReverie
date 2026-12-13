@@ -12,6 +12,7 @@
 
 #include <algorithm>
 #include <cerrno>
+#include <climits>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -345,6 +346,367 @@ Outcome applyMissionComplete(const std::string& slotDir, const MissionReport& re
     }
     out.backupPath = path.string() + ".bak";
     return out;
+}
+
+Outcome applyEquipChange(const std::string& slotDir, const EquipItemCommand& cmd, bool commit)
+{
+    Outcome out;
+    const fs::path dir  = slotDir;
+    const fs::path path = dir / "save.json";
+    if (fs::exists(dir / ".readonly"))
+    {
+        out.refusals.push_back(dir.string() + " is marked read-only (a fixture) -- nothing written");
+        return out;
+    }
+    bool readOk            = false;
+    const std::string text = readFile(path, readOk);
+    if (!readOk || text.empty())
+    {
+        out.refusals.push_back("cannot read " + path.string());
+        return out;
+    }
+    rapidjson::Document doc;
+    doc.Parse(text.c_str(), text.size());
+    if (doc.HasParseError() || !doc.IsObject())
+    {
+        out.refusals.push_back(path.string() + " is not a JSON object");
+        return out;
+    }
+
+    // ---- validate everything before touching anything -------------------------------------------------
+    const bool isEquip = cmd.itemType == 0x15;
+    if (!isEquip && cmd.itemType != 0x16)
+        out.refusals.push_back("unknown item type " + std::to_string(cmd.itemType) + " (0x15 equip, 0x16 materia)");
+    if (cmd.newItemId < 0)
+        out.refusals.push_back("negative new item id " + std::to_string(cmd.newItemId));
+    if (isEquip && (cmd.slot < 1 || cmd.slot > 6))
+        out.refusals.push_back("equip slot " + std::to_string(cmd.slot) + " is outside 1..6");
+    if (!isEquip && cmd.itemType == 0x16 && (cmd.slot < 0 || cmd.slot > 3))
+        out.refusals.push_back("materia slot " + std::to_string(cmd.slot) + " is outside 0..3");
+    auto roster = doc.FindMember("roster");
+    if (roster == doc.MemberEnd() || !roster->value.IsArray())
+        out.refusals.push_back("no `roster` array");
+    rapidjson::Value* row = nullptr;
+    if (roster != doc.MemberEnd() && roster->value.IsArray())
+    {
+        row = rosterRow(roster->value, cmd.instanceId);
+        if (row == nullptr)
+            out.refusals.push_back("instance " + std::to_string(cmd.instanceId) + " is not on the roster");
+    }
+    rapidjson::Value* wearerRow = nullptr;
+    if (cmd.wearerId != 0 && cmd.wearerId != cmd.instanceId)
+    {
+        if (roster != doc.MemberEnd() && roster->value.IsArray())
+        {
+            wearerRow = rosterRow(roster->value, cmd.wearerId);
+            if (wearerRow == nullptr)
+                out.refusals.push_back("wearer instance " + std::to_string(cmd.wearerId) + " is not on the roster");
+        }
+    }
+    auto party = doc.FindMember("party");
+    if (party == doc.MemberEnd() || !party->value.IsObject() ||
+        party->value.FindMember("active_deck") == party->value.MemberEnd())
+        out.refusals.push_back("no `party.active_deck`");
+    else if (!party->value["active_deck"].IsInt64() && !party->value["active_deck"].IsDouble())
+        out.refusals.push_back("`party.active_deck` is not a number");
+    if (cmd.newItemId > 0 && isEquip)
+    {
+        const std::string want = std::to_string(cmd.newItemId);
+        long long held         = 0;
+        if (auto inv = doc.FindMember("inventory"); inv != doc.MemberEnd() && inv->value.IsObject())
+            if (auto eq = inv->value.FindMember("equipment"); eq != inv->value.MemberEnd() && eq->value.IsArray())
+                for (const auto& e : eq->value.GetArray())
+                {
+                    if (!e.IsObject() || !e.HasMember("item_id") || !e.HasMember("count") || !e["count"].IsInt64())
+                        continue;
+                    const std::string id = e["item_id"].IsString()  ? e["item_id"].GetString()
+                                           : e["item_id"].IsInt64() ? std::to_string(e["item_id"].GetInt64())
+                                                                    : std::string();
+                    if (id == want)
+                        held = e["count"].GetInt64();
+                }
+        long long wornNow = 0;
+        if (auto pe = doc.FindMember("party_equip"); pe != doc.MemberEnd() && pe->value.IsObject())
+            for (const auto& ptm : pe->value.GetObject())
+                if (ptm.value.IsObject())
+                    for (const auto& dkm : ptm.value.GetObject())
+                        if (dkm.value.IsObject())
+                            for (const auto& inm : dkm.value.GetObject())
+                                if (inm.value.IsObject())
+                                    for (const auto& sm : inm.value.GetObject())
+                                        if (sm.value.IsString() && want == sm.value.GetString())
+                                            ++wornNow;
+        // The union rule (equipment_rules.md rules 1/3): owned = held OR worn, and worn copies never
+        // exceed the held count -- accounting for this write's steal clear and an already-worn target slot.
+        bool stealClears = false;
+        if (wearerRow != nullptr)
+            if (auto pe = doc.FindMember("party_equip"); pe != doc.MemberEnd() && pe->value.IsObject())
+                if (auto pt = pe->value.FindMember("1"); pt != pe->value.MemberEnd() && pt->value.IsObject())
+                {
+                    const std::string dk = std::to_string(numOf(party->value, "active_deck"));
+                    if (auto dkm = pt->value.FindMember(dk.c_str());
+                        dkm != pt->value.MemberEnd() && dkm->value.IsObject())
+                        if (auto wr = dkm->value.FindMember(std::to_string(cmd.wearerId).c_str());
+                            wr != dkm->value.MemberEnd() && wr->value.IsObject())
+                            for (const auto& sm : wr->value.GetObject())
+                                if (sm.value.IsString() && want == sm.value.GetString())
+                                    stealClears = true;
+                }
+        bool targetHas = false;
+        if (auto pe = doc.FindMember("party_equip"); pe != doc.MemberEnd() && pe->value.IsObject())
+            if (auto pt = pe->value.FindMember("1"); pt != pe->value.MemberEnd() && pt->value.IsObject())
+            {
+                const std::string dk = std::to_string(numOf(party->value, "active_deck"));
+                if (auto dkm = pt->value.FindMember(dk.c_str()); dkm != pt->value.MemberEnd() && dkm->value.IsObject())
+                    if (auto wr = dkm->value.FindMember(std::to_string(cmd.instanceId).c_str());
+                        wr != dkm->value.MemberEnd() && wr->value.IsObject())
+                        if (auto sm = wr->value.FindMember(std::to_string(cmd.slot).c_str());
+                            sm != wr->value.MemberEnd() && sm->value.IsString() && want == sm->value.GetString())
+                            targetHas = true;
+            }
+        const long long wornAfter = wornNow - (stealClears ? 1 : 0) - (targetHas ? 1 : 0) + 1;
+        if (held == 0 && wornNow == 0)
+            out.refusals.push_back("item " + std::to_string(cmd.newItemId) + " is not in the owned equipment pool");
+        else if (held > 0 && wornAfter > held)
+            out.refusals.push_back("item " + std::to_string(cmd.newItemId) + ": worn " + std::to_string(wornAfter) +
+                                   " would exceed held " + std::to_string(held) + " (ownership rules 1/3)");
+        else if (held == 0 && wornAfter > wornNow)
+            out.refusals.push_back("item " + std::to_string(cmd.newItemId) +
+                                   ": no held count; only a transfer (worn-neutral) is allowed");
+    }
+    if (cmd.newItemId > 0 && !isEquip && cmd.itemType == 0x16)
+    {
+        bool wornByWearer = false;
+        if (wearerRow != nullptr)
+            if (auto mat = wearerRow->FindMember("materia"); mat != wearerRow->MemberEnd() && mat->value.IsArray())
+                for (const auto& v : mat->value.GetArray())
+                    if (v.IsString() && std::to_string(cmd.newItemId) == v.GetString())
+                        wornByWearer = true;
+        if (!wornByWearer)
+            out.refusals.push_back(
+                "materia: the save shape carries no owned materia pool -- equipping refuses "
+                "unless the named wearer holds it (transfer); clears still apply");
+    }
+    if (!out.refusals.empty())
+        return out;  // nothing written -- the whole-command rule
+
+    // ---- apply in memory: the wearer's clear first (the wrapper's steal), then the slot write --------
+    auto& alloc               = doc.GetAllocator();
+    const std::string deckKey = std::to_string(numOf(party->value, "active_deck"));
+    const std::string instKey = std::to_string(cmd.instanceId);
+    const std::string newId   = std::to_string(cmd.newItemId);
+    // The roster row's sparse `equipment` dict mirrors party_equip (both copies ship in the save;
+    // projecting or validating from either must not diverge -- write both, every time).
+    const auto mirrorEquip = [&](rapidjson::Value* rrow, const std::string& slotKey, const std::string& value) {
+        auto eq = rrow->FindMember("equipment");
+        if (eq == rrow->MemberEnd() || !eq->value.IsObject())
+        {
+            if (value.empty())
+                return;
+            if (eq == rrow->MemberEnd())
+                rrow->AddMember("equipment", rapidjson::Value(rapidjson::kObjectType), alloc);
+            else
+                eq->value.SetObject();
+            eq = rrow->FindMember("equipment");
+        }
+        if (value.empty())
+            eq->value.RemoveMember(slotKey.c_str());
+        else
+        {
+            auto sit = eq->value.FindMember(slotKey.c_str());
+            if (sit == eq->value.MemberEnd())
+                eq->value.AddMember(rapidjson::Value(slotKey.c_str(), alloc), rapidjson::Value(value.c_str(), alloc),
+                                    alloc);
+            else
+                sit->value.SetString(value.c_str(), alloc);
+        }
+    };
+    if (wearerRow != nullptr && cmd.newItemId > 0)
+    {
+        bool clearedStolen = false;
+        if (isEquip)
+        {
+            if (auto pe = doc.FindMember("party_equip"); pe != doc.MemberEnd() && pe->value.IsObject())
+                if (auto pt = pe->value.FindMember("1"); pt != pe->value.MemberEnd() && pt->value.IsObject())
+                    if (auto dk = pt->value.FindMember(deckKey.c_str());
+                        dk != pt->value.MemberEnd() && dk->value.IsObject())
+                        if (auto wr = dk->value.FindMember(std::to_string(cmd.wearerId).c_str());
+                            wr != dk->value.MemberEnd() && wr->value.IsObject())
+                            for (auto& m : wr->value.GetObject())
+                                if (m.value.IsString() && newId == m.value.GetString())
+                                {
+                                    const std::string stolenSlot = m.name.GetString();
+                                    out.applied.push_back("party_equip[1][" + deckKey + "][" +
+                                                          std::to_string(cmd.wearerId) + "]." + stolenSlot +
+                                                          " cleared (steal)");
+                                    wr->value.RemoveMember(stolenSlot.c_str());
+                                    mirrorEquip(wearerRow, stolenSlot, "");
+                                    out.applied.push_back("roster[" + std::to_string(cmd.wearerId) + "].equipment." +
+                                                          stolenSlot + " cleared (mirror)");
+                                    clearedStolen = true;
+                                    break;
+                                }
+        }
+        else if (cmd.itemType == 0x16)
+        {
+            if (auto mat = wearerRow->FindMember("materia"); mat != wearerRow->MemberEnd() && mat->value.IsArray())
+                for (auto& v : mat->value.GetArray())
+                    if (v.IsString() && newId == v.GetString())
+                    {
+                        v.SetString("0", alloc);
+                        clearedStolen = true;
+                        break;
+                    }
+        }
+        if (clearedStolen)
+            out.applied.push_back("steal: wearer " + std::to_string(cmd.wearerId) + " lost item " + newId);
+        else
+            out.deferred.push_back("steal clear for wearer " + std::to_string(cmd.wearerId) + ": no slot held item " +
+                                   newId + " (the client's removeUnitEquipFirst is a no-op there)");
+    }
+    if (isEquip)
+    {
+        // Find-or-create with allocator-copied keys: rapidjson's operator[] on a MISSING member
+        // returns a thread-local null buffer under -DNDEBUG (writes silently vanish -- measured).
+        const auto ensureObj = [&](rapidjson::Value& parent, const std::string& key) -> rapidjson::Value* {
+            auto it = parent.FindMember(key.c_str());
+            if (it == parent.MemberEnd())
+            {
+                parent.AddMember(rapidjson::Value(key.c_str(), alloc), rapidjson::Value(rapidjson::kObjectType), alloc);
+                it = parent.FindMember(key.c_str());
+            }
+            if (!it->value.IsObject())
+                it->value.SetObject();
+            return &it->value;
+        };
+        rapidjson::Value* pe = ensureObj(doc, "party_equip");
+        // The projected party type: HostData.h's kProjectedPartyType, duplicated as a literal (state
+        // cannot include app) -- the projection and this writer must agree on "1".
+        rapidjson::Value* pt      = ensureObj(*pe, "1");
+        rapidjson::Value* dk      = ensureObj(*pt, deckKey);
+        rapidjson::Value* wr      = ensureObj(*dk, instKey);
+        const std::string slotKey = std::to_string(cmd.slot);
+        if (cmd.newItemId == 0)
+        {
+            wr->RemoveMember(slotKey.c_str());
+            out.applied.push_back("party_equip[1][" + deckKey + "][" + instKey + "]." + slotKey + " cleared");
+        }
+        else
+        {
+            auto sit = wr->FindMember(slotKey.c_str());
+            if (sit == wr->MemberEnd())
+                wr->AddMember(rapidjson::Value(slotKey.c_str(), alloc), rapidjson::Value(newId.c_str(), alloc), alloc);
+            else
+                sit->value.SetString(newId.c_str(), alloc);
+            out.applied.push_back("party_equip[1][" + deckKey + "][" + instKey + "]." + slotKey + " = " + newId);
+        }
+        mirrorEquip(row, slotKey, cmd.newItemId == 0 ? std::string() : newId);
+        out.applied.push_back("roster[" + instKey + "].equipment." + slotKey +
+                              (cmd.newItemId == 0 ? " cleared (mirror)" : " = " + newId + " (mirror)"));
+    }
+    else
+    {
+        auto mat = row->FindMember("materia");
+        if (mat == row->MemberEnd() || !mat->value.IsArray())
+        {
+            rapidjson::Value arr(rapidjson::kArrayType);
+            for (int i = 0; i < 4; ++i)
+                arr.PushBack(rapidjson::Value("0", alloc), alloc);
+            if (mat == row->MemberEnd())
+                row->AddMember("materia", arr.Move(), alloc);
+            else
+                mat->value = arr.Move();
+            mat = row->FindMember("materia");
+        }
+        while (mat->value.Size() <= static_cast<rapidjson::SizeType>(cmd.slot))
+            mat->value.PushBack(rapidjson::Value("0", alloc), alloc);
+        mat->value[static_cast<rapidjson::SizeType>(cmd.slot)].SetString(newId.c_str(), alloc);
+        out.applied.push_back("roster[" + instKey + "].materia[" + std::to_string(cmd.slot) + "] = " + newId);
+    }
+
+    out.ok   = true;
+    out.path = path.string();
+    if (!commit)
+    {
+        out.applied.push_back("(dry run: nothing written)");
+        return out;
+    }
+    std::string err;
+    if (!writeAtomic(path, pretty(doc), err))
+    {
+        out.ok = false;
+        out.refusals.push_back(err);
+        return out;
+    }
+    out.backupPath = path.string() + ".bak";
+    return out;
+}
+
+int runEquipAuthorityProbe()
+{
+    const char* specPath = std::getenv("PROBE_EQUIP_SPEC");
+    const char* slotEnv  = std::getenv("PROBE_EQUIP_SAVE");
+    if (!specPath || !*specPath || !slotEnv || !*slotEnv)
+    {
+        std::printf("EQUIPAUTH: need PROBE_EQUIP_SAVE=<slot dir> and PROBE_EQUIP_SPEC=<json>\n");
+        return 2;
+    }
+    bool specOk            = false;
+    const std::string spec = readFile(specPath, specOk);
+    if (!specOk)
+    {
+        std::printf("EQUIPAUTH: cannot read spec %s\n", specPath);
+        return 2;
+    }
+    rapidjson::Document s;
+    s.Parse(spec.c_str(), spec.size());
+    if (s.HasParseError() || !s.IsObject())
+    {
+        std::printf("EQUIPAUTH: spec %s is not a JSON object\n", specPath);
+        return 2;
+    }
+    EquipItemCommand cmd;
+    const auto fieldInt = [&](const char* name, long long& outv) -> bool {
+        if (!s.HasMember(name))
+            return true;
+        if (!s[name].IsInt64())
+        {
+            std::printf("EQUIPAUTH: spec field %s must be an integer\n", name);
+            return false;
+        }
+        outv = s[name].GetInt64();
+        return true;
+    };
+    long long vInst = 0, vSlot = 0, vType = 0x15, vNew = 0, vWear = 0;
+    if (!fieldInt("instance", vInst) || !fieldInt("slot", vSlot) || !fieldInt("type", vType) ||
+        !fieldInt("newItem", vNew) || !fieldInt("wearer", vWear))
+        return 2;
+    if (vNew > INT_MAX || vNew < INT_MIN || vSlot > INT_MAX || vSlot < INT_MIN || vType > INT_MAX || vType < INT_MIN)
+    {
+        std::printf("EQUIPAUTH: spec numeric field out of range\n");
+        return 2;
+    }
+    cmd.instanceId    = vInst;
+    cmd.slot          = static_cast<int>(vSlot);
+    cmd.itemType      = static_cast<int>(vType);
+    cmd.newItemId     = static_cast<int>(vNew);
+    cmd.wearerId      = vWear;
+    const bool commit = s.HasMember("commit") && s["commit"].IsBool() && s["commit"].GetBool();
+
+    std::printf("EQUIPAUTH: slot %s%s\n", slotEnv, commit ? "" : " (DRY RUN)");
+    const Outcome o = applyEquipChange(slotEnv, cmd, commit);
+    for (const auto& line : o.applied)
+        std::printf("EQUIPAUTH: applied  %s\n", line.c_str());
+    for (const auto& line : o.deferred)
+        std::printf("EQUIPAUTH: deferred %s\n", line.c_str());
+    for (const auto& line : o.refusals)
+        std::printf("EQUIPAUTH: REFUSED  %s\n", line.c_str());
+    if (o.ok && commit)
+        std::printf("EQUIPAUTH: committed %s (backup %s)\n", o.path.c_str(), o.backupPath.c_str());
+    std::printf("EQUIPAUTH: %s -- %zu applied, %zu deferred, %zu refusal(s)\n", o.ok ? "OK" : "REJECTED",
+                o.applied.size(), o.deferred.size(), o.refusals.size());
+    std::fflush(stdout);
+    return o.ok ? 0 : 1;
 }
 
 int runAuthorityProbe()

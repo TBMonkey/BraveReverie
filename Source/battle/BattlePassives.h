@@ -117,6 +117,17 @@ public:
     // 0x1bd7058; contributes `param(statIdx) * n` (0x1c1841c); modes 1/2 refuse (`twoHandKnown`).
     int equipIdStatUpPer(int statIdx, const std::vector<EquipForPassive>& equip) const;
 
+    // The resist family: `getElemResistPer` 0x1c19318 (list 38 percent, clamped 200 -- the percent
+    // itself is applied by the total via `calcPercent`), `getElemResist` 0x1c19010 (lists 3 + 76),
+    // `getStatusResist` 0x1c195b8 (list 2), and list 55's named slots (Stop/Charm/Berserk, debuff).
+    int elemResistPer(int elem) const;
+    int elemResist(int elem, const std::vector<EquipForPassive>& equip) const;
+    int statusResist(int statusId) const;
+    int statusResistStop() const;
+    int statusResistCharm() const;
+    int statusResistBerserk() const;
+    int debuffResist(int idx) const;
+
     // LIST 10004 -- `getElementWeaponStatUpPer(int arg)` 0x1c13098: the first two equipped ids (slots 1/2, `+0x3d8`,
     // null-checked) are the hands; per row, `sum` = Σ over the row's `&`-separated elements of
     // hand1.getElemAtk(e) + hand2.getElemAtk(e), and when `sum > 0` the row's `param(arg)` is added ONCE (`csel gt`).

@@ -83,8 +83,8 @@ const EquipTables& tables()
                 if (line.rfind("#cols\t", 0) == 0)
                 {
                     splitTabs(line, f);
-                    // The appended columns (twoHand, twoHandPair, learnAbility) are optional: accept the bare 16-name
-                    // header through the 19-name one; the first 16 must match and each extra must be the right name.
+                    // The appended columns (twoHand, twoHandPair, learnAbility, extraStatus) are optional: accept the bare 16-name
+                    // header through the 20-name one; the first 16 must match and each extra must be the right name.
                     bool ok = f.size() >= kMasterColsCount + 1;
                     for (std::size_t i = 1; ok && i <= kMasterColsCount; ++i)
                         ok = f[i] == kMasterCols[i - 1];
@@ -94,6 +94,8 @@ const EquipTables& tables()
                         ok = f[kMasterColsCount + 2] == "twoHandPair";
                     if (ok && f.size() > kMasterColsCount + 3)
                         ok = f[kMasterColsCount + 3] == "learnAbility";
+                    if (ok && f.size() > kMasterColsCount + 4)
+                        ok = f[kMasterColsCount + 4] == "extraStatus";
                     if (!ok)
                     {
                         printf(
@@ -146,7 +148,10 @@ const EquipTables& tables()
                 it.twoHandPair = it.pairByte != 0;
             }
             if (f.size() > 18)
-                it.learnAbility = f[18];  // the equipment share (`t42Xb3jV`)</
+                it.learnAbility = f[18];  // the equipment share (`t42Xb3jV`)
+            if (f.size() > 19)
+                it.extraStatus = f[19];
+            parseEquipResistArrays(it);
             out.items[it.id] = std::move(it);
         }
         if (!headerChecked)
@@ -197,6 +202,38 @@ const EquipTables& tables()
     return t;
 }
 }  // namespace
+
+void parseEquipResistArrays(EquipItem& it)
+{
+    const auto fill8 = [](const std::string& csv, int* out) {
+        std::size_t at = 0;
+        for (int i = 0; i < 8; ++i)
+            out[i] = 0;
+        for (int i = 0; i < 8; ++i)
+        {
+            const std::size_t comma = csv.find(',', at);
+            out[i]                  = static_cast<std::int16_t>(std::atoi(csv.substr(at, comma - at).c_str()));
+            if (comma == std::string::npos)
+                break;
+            at = comma + 1;
+        }
+    };
+    fill8(it.elementInflict, it.elemAtk.data());
+    for (int& v : it.elemAtk)
+        v = v != 0 ? 1 : 0;  // the setter's cset-ne normalization (0x1c65c50)
+    fill8(it.elementResist, it.elemResistArr.data());
+    fill8(it.statusResist, it.statusResistArr.data());
+    it.deathResist = 0;
+    if (!it.extraStatus.empty())
+    {
+        const std::size_t colon = it.extraStatus.find(':');
+        if (std::atoi(it.extraStatus.substr(0, colon).c_str()) == 1)
+            it.deathResist =
+                colon == std::string::npos
+                    ? 100
+                    : static_cast<int>(static_cast<std::int16_t>(std::atoi(it.extraStatus.c_str() + colon + 1)));
+    }
+}
 
 const EquipItem* equipItem(int itemId)
 {

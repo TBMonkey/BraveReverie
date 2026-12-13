@@ -9,11 +9,13 @@
 
 #pragma once
 
-#include "MainScene.h"   // the 3.x/2.x umbrella: AX_PROBE_LINE, ax::FileUtils, and the line-agnostic types
-#include "ClientData.h"  // the engine-free reader layer (the per-skill record + the arm readers)
-#include <cstddef>       // std::size_t
-#include <cstdlib>       // std::atoll (the unit row's instance column)
+#include "MainScene.h"          // the 3.x/2.x umbrella: AX_PROBE_LINE, ax::FileUtils, and the line-agnostic types
+#include "ClientData.h"         // the engine-free reader layer (the per-skill record + the arm readers)
+#include "unit/UnitInfoList.h"  // UnitMasterRow, the converter's product
+#include <cstddef>              // std::size_t
+#include <cstdlib>              // std::atoll (the unit row's instance column)
 #include <functional>
+#include <optional>
 #include <set>
 #include <map>
 #include <string>
@@ -29,6 +31,7 @@ struct TeamLvRow;
 struct PlayerState;
 struct UnitIndex;
 struct PartySlot;
+class UnitEquipInfoList;
 
 // ---- accessors ----
 // The std::string fallback allows a computed path; `hostDir()` (`tools/host`, from __FILE__) is shared so `BattleState`
@@ -288,6 +291,11 @@ bool effectAnchorJitters(int anchor);
 
 const UnitIndex& unitIndex();
 UnitIdentity lookupUnit(int unitId);
+
+// `UnitIdentity` -> `UnitMasterRow` (units_and_loadouts.md section 8a step 1: built in HostData).
+// nullopt refuses: no identity row (the client's null master), or a maxLv truncating to byte 0.
+std::optional<UnitMasterRow> toUnitMasterRow(int unitId, const UnitIdentity& identity);
+std::optional<UnitMasterRow> lookupUnitMasterRow(int unitId);  // lookupUnit + the converter, one call
 
 // ---- the client's data model, verbatim -------------------------------------------------
 
@@ -569,6 +577,8 @@ struct PartySlot
     // (`isLeader()` 0x1d7ef74 is `memberType == 0`), 1 = ordinary member; -1 = this unit is not in a deck.
     int memberType = -1;
     int dispOrder  = -1;  // `getDispOrder()` +0x44 -- display position, NOT this vector's index
+    int beastId    = 0;   // the linked esper from the deck row (`PartyDeckUtil::setPartyDeckLinkedInfo`
+                          // join; written, not yet consumed -- the battle seam is pending (G3); 0 = none)
     std::string dir;      // sprite directory from the artifact; empty = no art -> will not draw
     std::string name;     // nameEn where the region has one, else nameJp
     bool acted = false;
@@ -584,6 +594,7 @@ struct PartyDeckMember
     int dispOrder        = 0;
     long long instanceId = 0;
     int unitId           = 0;  // the master row the instance points at (not on the wire; a readability column)
+    int beastId          = 0;  // the beast deck's esper id at this dispOrder (0 = none equipped)
 };
 /** The deck fixture (`tools/host/party_deck.tsv`); empty when unreadable -- callers report, never invent. */
 const std::vector<PartyDeckMember>& partyDeck();
@@ -591,6 +602,15 @@ const std::vector<PartyDeckMember>& partyDeck();
 int partyLeaderUnit();
 /** `UserPartyDeckList::getCurrentDeckNo` 0x1d7c7a4 -- the projected scalar; -1 when the class carries none. */
 int activeDeckNo();
+
+/** The party type the projection emits (`project_state.py`'s literal). The numeric party-type space is unread
+ *  (design/units_and_loadouts.md §6, question 2), so this is the projection's constant, not a derived one. */
+inline constexpr int kProjectedPartyType = 1;
+
+/** The gear STORE, rebuilt from the projection at the projected party type and the active deck: one record per
+ *  unit that wears something, indexes maintained by `setObject`. Rebuilt per call (invalidation = the save was
+ *  re-projected), so NO `UnitEquipInfo*` may be kept across calls -- the old records are freed. Never null. */
+UnitEquipInfoList* equipStore();
 /** The party, by precedence: `PROBE_PARTY` -> the departure loadout -> the save's deck -> the fixture; `source`
  *  receives the one-line provenance the battle record prints. */
 std::vector<PartySlot> resolveParty(std::size_t want, int actedSlot, std::string* source = nullptr, int missionId = -1);

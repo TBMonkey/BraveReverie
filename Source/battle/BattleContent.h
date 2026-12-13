@@ -193,7 +193,7 @@ struct BattleEnemySpec
     std::string damageFormula;  // the `G5HbL0vM` gate (every row we hold is "0")
     std::string elemResist;     // `hn42BL3Q` -- the element list (index 0 = element 1)
     std::string damageResists;  // `tPh7ue1c` -- the `id:percent` special-resist map
-    std::string statusResist;   // `D9Nb7jgd` -- carried, no reader yet
+    std::string statusResist;   // `D9Nb7jgd` -- read by the enemy spawn into the resist snapshot (slots by id - 1)
     std::vector<int> skills;
     // The monster's own basic-attack records, straight off its parts row.
     std::string attackEffectFrame;

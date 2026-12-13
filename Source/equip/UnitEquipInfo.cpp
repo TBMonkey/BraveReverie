@@ -1,5 +1,5 @@
 // UnitEquipInfo.cpp -- see UnitEquipInfo.h. Behaviour is the client's; every refusal below is a guard the
-// client does not have (DEPARTURES U-10), and the parser's empty-token handling is unread (AX-233a).
+// client does not have (DEPARTURES U-15), and the parser's empty-token handling is unread (AX-233a).
 
 #include "UnitEquipInfo.h"
 
@@ -62,7 +62,7 @@ void UnitEquipInfo::parseSection(const std::string& section, std::vector<int>& o
             continue;
         const int slot = parts[0];
         if (slot < 1 || slot > kSlots)
-            continue;  // the client writes out of bounds here; U-10 refuses instead
+            continue;  // the client writes out of bounds here; U-15 refuses instead
         out[static_cast<std::size_t>(slot - 1)] = parts[1];
     }
 }
@@ -105,7 +105,7 @@ bool UnitEquipInfo::setSkinInfo(const std::string& info)
     std::vector<std::string> parts;
     splitOn(info, kSkinSep, parts);
     if (parts.empty())
-        return false;  // @re[0x1da022c] the client throws `__throw_out_of_range`; U-10 refuses instead
+        return false;  // @re[0x1da022c] the client throws `__throw_out_of_range`; U-15 refuses instead
     for (int id : splitInts(parts.back(), kDeckSep))
         _skinIds.push_back(id);  // APPENDS -- the client does not clear
     return true;
@@ -114,12 +114,12 @@ bool UnitEquipInfo::setSkinInfo(const std::string& info)
 int UnitEquipInfo::changeIn(std::vector<std::vector<int>>& target, int slot, int itemId, int deck)
 {
     if (slot < 0 || slot >= kSlots || deck < 0)
-        return -1;  // U-10: the client indexes without either check
+        return -1;  // U-15: the client indexes without either check
     if (static_cast<std::size_t>(deck) >= target.size())
         target.resize(static_cast<std::size_t>(deck) + 1);  // @re[0x1da047c] grows to deck+1
     std::vector<int>& section = target[static_cast<std::size_t>(deck)];
     if (static_cast<int>(section.size()) != kSlots)
-        section.resize(kSlots, 0);  // U-10: a freshly grown section is empty in the client
+        section.resize(kSlots, 0);  // U-15: a freshly grown section is empty in the client
     const int previous                      = section[static_cast<std::size_t>(slot)];
     section[static_cast<std::size_t>(slot)] = itemId;
     return previous;  // @re[0x1da047c] the client's own return value (w0) -- the displaced id

@@ -56,6 +56,7 @@
 #include "UnitDisplay.h"       // the display-mode component over EdgeAnimePlayer
 #include "UnitView.h"          // the instance view (master + the player's own row)
 #include "UnitAbilities.h"     // the learned-skill list (the shipped half of the client's ability builder)
+#include "UnitInfoList.h"      // PROBE_MODE=unitlist: the roster container's fixture
 #include "party/PrepState.h"   // the departure page's loadout: the battle's extrinsic inputs
 #include "results/BattleResultFlow.h"
 #include "results/BattleResultPage.h"
@@ -752,22 +753,10 @@ static std::vector<EquipForPassive> equipForPassive(const BattleUnitState& u)
         f.isOneHand    = e.item->isOneHandWeapon();
         f.twoHandOnly  = e.item->isTwoHandOnlyWeapon();
         f.twoHandKnown = e.item->twoHandKnown;
-        // the element bytes, positionally: `Jn6BbR2P`'s i-th token is `getElemAtk(i)`'s byte
-        {
-            int idx       = 0;
-            std::size_t p = 0;
-            while (p <= e.item->elementInflict.size() && idx < 8)
-            {
-                const auto c = e.item->elementInflict.find(',', p);
-                const std::string tok =
-                    e.item->elementInflict.substr(p, c == std::string::npos ? std::string::npos : c - p);
-                f.elemAtk[idx] = std::atoi(tok.c_str());
-                ++idx;
-                if (c == std::string::npos)
-                    break;
-                p = c + 1;
-            }
-        }
+        // the element bytes, positionally: Jn6BbR2P token k is getElemAtk(k+1)'s byte (normalized
+        // 0/1 by the setter), parsed once on the master row (parseEquipResistArrays).
+        for (int i = 0; i < 8; ++i)
+            f.elemAtk[i] = e.item->elemAtk[i];
         out.push_back(f);
     }
     return out;
@@ -2445,6 +2434,34 @@ bool MainScene::init()
         return true;
     }
 
+    // ---- PROBE_MODE=unitlist: the roster container's fixture. The fixture shipped with no mode running it,
+    // so its check count was a number nothing reproduced; the mode is what makes that number a run.
+    if (std::string(mode ? mode : "") == "unitlist")
+    {
+        printf("PROBE: begin\nPROBE: mode        = unitlist\n");
+        const int rc = unitListSelfCheck();
+        printf("PROBE: unitlist rc=%d\n", rc);
+        fflush(stdout);
+        _director->end();
+        if (rc)
+            std::exit(rc > 0 ? 1 : 0);  // a failing fixture must fail the RUN, not only print
+        return true;
+    }
+
+    // ---- PROBE_MODE=unitfilter: the roster consumer over the live projection (the sort/filter
+    // family's first observational check; not hermetic -- it reads the real roster rows).
+    if (std::string(mode ? mode : "") == "unitfilter")
+    {
+        printf("PROBE: begin\nPROBE: mode        = unitfilter\n");
+        const int rc = unitFilterCheck();
+        printf("PROBE: unitfilter rc=%d\n", rc);
+        fflush(stdout);
+        _director->end();
+        if (rc)
+            std::exit(rc > 0 ? 1 : 0);  // a failing fixture must fail the RUN, not only print
+        return true;
+    }
+
     // ---- PROBE_MODE=ss5check: the decoder gate for the vendored SS5 player -----
     // Runs and exits -- no scene is built.
     if (std::string(mode ? mode : "") == "ss5check")
@@ -2554,6 +2571,10 @@ bool MainScene::init()
             printf("PROBE: unit.nameEn = %s\n", ident.hasEn ? ident.nameEn.c_str() : "(none)");
             printf("PROBE: unit.rarity = %d\n", ident.rarity);
             printf("PROBE: unit.series = %s\n", ident.series.c_str());
+            // The two master enums the roster counts and the ability gate read (see UnitIdentity's comments).
+            printf("PROBE: unit.useType = %d\n", ident.useType);
+            printf("PROBE: unit.nvType = %d\n", ident.nvType);
+            printf("PROBE: unit.equipCategories = %s\n", ident.equipCategories.c_str());
             // Acceptance here is observational, not a spec reading: the identity must be *visible*.
             const auto vv = _director->getVisibleSize();
             auto label    = Label::createWithSystemFont(ident.hasEn ? ident.nameEn : ident.nameJp, "Arial", 40);

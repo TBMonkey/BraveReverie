@@ -7,6 +7,7 @@
 
 #include "UnitEquipInfo.h"
 
+#include <array>
 #include <map>
 #include <memory>
 #include <string>
@@ -69,8 +70,8 @@ public:
     static constexpr const char* kListShiftDive = ",";  // between item tokens
 
     // @re[0x1da2eec] UserUnitEquipInfoList::addEquipedUserUnitId
-    // Key = ITEM ID; element = `unitId ':' section-slot (',' section-slot)*`. One token per SECTION
-    // (a unit wears a given id once per deck); a hit REPLACES it, a miss appends. `x` is unused.
+    // Key = ITEM ID; element = `unitId ':' section-slot (',' section-slot)*`. One token per SECTION per
+    // element; a section hit moves to the next element (append-new), a miss appends the token. `x` unused.
     void addEquipedUserUnitId(int itemId,
                               const UnitId& unitId,
                               int section,
@@ -78,7 +79,7 @@ public:
                               const UnitId& x,
                               int slot);
     // @re[0x1da64b0] UserUnitEquipInfoList::removeEquipedUserUnitId
-    // Fills `requestOut` BEFORE the token goes: the item id when the record's flag is set or `x` is empty,
+    // Fills `requestOut` BEFORE the token goes: the section when the record's flag is set or `x` is empty,
     // otherwise the unit's whole token list (branch B). The last wearer takes the item-id key with it.
     void removeEquipedUserUnitId(int itemId,
                                  const UnitId& unitId,
@@ -90,8 +91,19 @@ public:
 
     // @re[0x1da7170] UserUnitEquipInfoList::getEquipedUserUnitWithPartyType
     // The wearer ids of one item in ONE deck of a party type, minus `exclude`. "A wearer" is the instance id
-    // the index stores: the host has no UnitInfoList, so this returns ids, not objects (DEPARTURES to record).
+    // the index stores: the container indexes by instance id and does not own, so this returns ids.
     static UnitEquipInfoList* temporary();
+
+    // OUR loader (no client function): one row per unit of ONE deck, slots as the projection names them
+    // (1-based, 0 = empty). Filed through `setObject`, which maintains the reverse indexes; a gearless row
+    // files nothing, because the index is the fact and `getObject` creates a record on demand.
+    struct DeckRow
+    {
+        UnitId instanceId;
+        std::array<int, UnitEquipInfo::kSlots> slots{};
+    };
+    void loadDeck(Deck deck, const std::vector<DeckRow>& rows);
+
     std::vector<UnitId> wearersOf(int itemType,
                                   int itemId,
                                   int partyType,
@@ -103,12 +115,26 @@ public:
     std::map<int, std::vector<UnitId>>& mapForItemType(int itemType);
     int equipedUserUnitNum(int itemType, int itemId);
 
+    // @re[0x1da4ef0] UserUnitEquipInfoList::getWithCreate
+    // The record for a unit in the CURRENT deck, created and filed when absent. This is why a gearless unit needs
+    // no row in a loader: the client materialises its record on demand, through here.
+    UnitEquipInfo* getWithCreate(const UnitId& unitId);
+
     // @re[0x1da231c] UserUnitEquipInfoList::setObject
     // @re[0x1da2c20] UserUnitEquipInfoList::removeEquipInfo
     // @re[0x1da3e64] UserUnitEquipInfoList::removeObject
     void setObject(UnitEquipInfo* record, const UnitId& unitId);
     void removeObject(const UnitId& unitId);
     void removeEquipInfo(const UnitId& unitId);
+
+    // @re[0x1da4700] UserUnitEquipInfoList::changeEquipItem
+    // The equip transaction: fetch-or-create, record write by type dispatch, branch-B cleanup, index
+    // add; returns the displaced id (0 on the invalid-type path, whose index add still runs).
+    int changeEquipItem(const UnitId& unitId, int slot, int itemType, int newItemId, int section, const UnitId& x);
+    // @re[0x1da46ec] UserUnitEquipInfoList::changeEquip
+    int changeEquip(const UnitId& unitId, int slot, int newItemId, int section, const UnitId& x);
+    // @re[0x1da4ad8] UserUnitEquipInfoList::changeMateria
+    int changeMateria(const UnitId& unitId, int slot, int newItemId, int section, const UnitId& x);
 
     // @re[0x1da39ec] UserUnitEquipInfoList::addEquipedUserVisionCardId
     // @re[0x1da6e8c] UserUnitEquipInfoList::removeEquipedUserVisionCardId

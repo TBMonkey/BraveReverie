@@ -133,6 +133,69 @@ int BattleUnitPassiveList::totalParam(int procId, int paramIdx, int max) const
     return static_cast<int>(total);
 }
 
+int BattleUnitPassiveList::elemResistPer(int elem) const
+{
+    // `getElemResistPer` 0x1c19318: list 38 at `getParam(elem-1)`, float-summed; the total is
+    // clamped at 200 ONCE after the loop (0x1c1938c); truncation on return.
+    float total = 0.0f;
+    for (const BattlePassiveParam* p : getList(38))
+        total += static_cast<float>(p->param(elem - 1));
+    if (total > 200.0f)
+        total = 200.0f;
+    return static_cast<int>(total);
+}
+
+int BattleUnitPassiveList::elemResist(int elem, const std::vector<EquipForPassive>& equip) const
+{
+    // `getElemResist` 0x1c19010: list 3 flat at `getParam(elem-1)`; list 76 adds `getParam(elem)`
+    // once per MATCHING `&`-category in raw slot 0 (no break -- two matches add twice).
+    float total = 0.0f;
+    for (const BattlePassiveParam* p : getList(3))
+        total += static_cast<float>(p->param(elem - 1));
+    for (const BattlePassiveParam* p : getList(76))
+    {
+        if (p->params.empty() || p->params[0].empty())
+            continue;
+        for (const std::string& cat : splitOn(p->params[0], '&'))
+        {
+            bool any = false;
+            for (const EquipForPassive& e : equip)
+                if (e.id != 0 && e.category == std::atoi(cat.c_str()))
+                    any = true;
+            if (any)
+                total += static_cast<float>(p->param(elem));
+        }
+    }
+    return static_cast<int>(total);
+}
+
+int BattleUnitPassiveList::statusResist(int statusId) const
+{
+    // `getStatusResist` 0x1c195b8: list 2 at `getParam(statusId-1)` -- the RAW slot, no bad-state
+    // remap on the passive side (the map indexes the stored equip/unit/VC arrays only).
+    return totalParam(2, statusId - 1, -1);
+}
+
+int BattleUnitPassiveList::statusResistStop() const
+{
+    return totalParam(55, 4, -1);  // `getStatusResistStop` 0x1c196d0
+}
+
+int BattleUnitPassiveList::statusResistCharm() const
+{
+    return totalParam(55, 5, -1);  // `getStatusResistCharm` 0x1c1964c
+}
+
+int BattleUnitPassiveList::statusResistBerserk() const
+{
+    return totalParam(55, 6, -1);  // `getStatusResistBerserk` 0x1c19754
+}
+
+int BattleUnitPassiveList::debuffResist(int idx) const
+{
+    return totalParam(55, idx, -1);  // `getDebuffResist` 0x1c197d8 -- direct index, no slot shift
+}
+
 int BattleUnitPassiveList::equipCategoryStatUpPer(int statIdx, const std::vector<EquipForPassive>& equip) const
 {
     float total = 0.0f;

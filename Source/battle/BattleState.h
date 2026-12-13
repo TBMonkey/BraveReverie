@@ -316,6 +316,16 @@ struct BattleUnitState
     // coefficient gate, its element lists and its break pair read. Loaded from the authored fixture (see
     // BattlePassives.h); the generated content carries no passive column yet.
     BattleUnitPassiveList passives;
+    // The resist snapshot (the getTotal* ladders' non-passive terms, resolved at the handover): own-master
+    // arrays, equip+VC sums, beast sums and the death term. Zero = absent. Enemy own terms read the
+    // UNBROKEN parts row only -- the broken form's resists are not carried (divergence, named).
+    int ownElemResist[8]       = {};  // element 1..8 -> index elem-1 (player: UnitMst; enemy: parts row)
+    int ownStatusResist[9]     = {};  // bad-state id 1..9 -> index id-1 through the map gate (id 9 reads 0)
+    int equipVcElemResist[8]   = {};  // equip + vision-card element sums (the ladder's equipVc term)
+    int equipVcStatusResist[9] = {};  // equip + VC status sums by bad-state id (index id-1)
+    int beastElemResist[8]     = {};  // linked-beast element sums (slot 194)
+    int beastStatusResist[9]   = {};  // linked-beast status sums by getter index (slot 195, direct)
+    int deathResistTerm        = 0;   // equip + VC death shorts, uncapped (the death total caps at 100)
     // The two fields the battle-start path writes on a fire: the unit STATE (the client's +0x310,
     // `changeState` 0x1b8f0c8) and the ACTION TYPE (its +0x330, `getActionType` 0x1bc4a74 -- NOT an "AT"; the
     // client has no such stat). The DEATH path writes `state`: 0xd in `initDead` 0x1bbca20, 0xe in `loopDead`.
