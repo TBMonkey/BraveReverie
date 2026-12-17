@@ -32,4 +32,9 @@ const std::string& reinforcementLayoutDir();
 // Load every atlas and search path these screens name. Idempotent; each screen calls it from `build`.
 void loadPrepAssets();
 
+// The deck pager: 5 OFF marks + the ON mark at `activeMark` (0-based, clamped 0..4) + the arrow pair, per
+// `setScrlList` 0x26ca584 / `getMarkPosition` 0x26caff0. The CSV mark rows must be present/built (not in
+// `cfg.hidden`) for `rowOrigin`/`rowExplicitSize`; hidden after building. False if page/rect missing.
+bool buildDeckPager(UiScene* page, int activeMark);
+
 }  // namespace prep

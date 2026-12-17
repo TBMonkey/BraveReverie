@@ -10,7 +10,9 @@
 #include "UiScene.h"
 #include "res/ResourceProvider.h"
 
-UiScene* UnitBondsLearnPlate::create(const LearnedAbility& learned, const ax::Vec2& origin)
+UiScene* UnitBondsLearnPlate::create(const LearnedAbility& learned,
+                                     layout::LayoutPoint topLeft,
+                                     layout::LayoutFrame parentFrame)
 {
     const std::string layout = res::path(
         "cpk_extract/common_lang/resources/Ver172_resources_common_tutorial/layout/unit/"
@@ -42,30 +44,30 @@ UiScene* UnitBondsLearnPlate::create(const LearnedAbility& learned, const ax::Ve
                    {{"logical", layout}, {"kind", "file"}});
         return nullptr;
     }
-    chip->setPosition(origin);
+    // The chip node is a plain UiScene (anchor (0,0)): its TOP-LEFT at `topLeft` in the consumer's space means
+    // its bottom-left sits one design height below -- the y-up conversion lives in UiPlacement.
+    chip->setPosition(layout::toScenePoint({topLeft.x, topLeft.y + kDesignH}, parentFrame));
 
-    if (ax::Rect bg; chip->layoutRect("unit_bonds_master_bg", bg))
+    if (const auto bg = chip->resolveRowRect("unit_bonds_master_bg", {0.0f, 0.0f}))
     {
         if (auto* plate = ax::Sprite::createWithSpriteFrameName("result_bondsmaster_itembg.png"))
         {
-            plate->setAnchorPoint({0.0f, 0.0f});
-            plate->setPosition({bg.origin.x, bg.origin.y});
+            layout::placeNode(plate, chip->frame(), bg->topLeft(), {bg->w, bg->h}, {0.0f, 0.0f});
             const ax::Size n = plate->getContentSize();
             if (n.width > 0 && n.height > 0)
-                plate->setScale(bg.size.width / n.width, bg.size.height / n.height);
+                plate->setScale(bg->w / n.width, bg->h / n.height);
             chip->addChild(plate, -1);
             std::printf("UNITPLATE: plate 'result_bondsmaster_itembg.png' %.0fx%.0f at (%.0f,%.0f)\n", n.width,
-                        n.height, bg.origin.x, bg.origin.y);
+                        n.height, bg->x, bg->y);
         }
         else
         {
-            auto* fallback = ax::LayerColor::create(ax::Color32(12, 18, 34, 230), bg.size.width, bg.size.height);
-            fallback->setAnchorPoint({0.0f, 0.0f});
-            fallback->setPosition({bg.origin.x, bg.origin.y});
+            auto* fallback = ax::LayerColor::create(ax::Color32(12, 18, 34, 230), bg->w, bg->h);
+            layout::placeNode(fallback, chip->frame(), bg->topLeft(), {bg->w, bg->h}, {0.0f, 0.0f});
             chip->addChild(fallback, -1);
             logx::emit(logx::Cat::Content, logx::Level::Error, "content.missing",
-                       logx::fmt("UNITPLATE: plate STAND-IN (frame missing) at (%.0f,%.0f) %.0fx%.0f", bg.origin.x,
-                                 bg.origin.y, bg.size.width, bg.size.height),
+                       logx::fmt("UNITPLATE: plate STAND-IN (frame missing) at (%.0f,%.0f) %.0fx%.0f", bg->x, bg->y,
+                                 bg->w, bg->h),
                        {{"logical", "result_bondsmaster_itembg.png"}, {"kind", "sprite_frame"}});
         }
     }
@@ -78,17 +80,16 @@ UiScene* UnitBondsLearnPlate::create(const LearnedAbility& learned, const ax::Ve
         label->setColor(ax::Color32(255, 165, 0, 255));
     if (auto* name = dynamic_cast<ax::Label*>(chip->firstNode("unit_bonds_master_item_name")))
         name->setColor(ax::Color32(255, 255, 255, 255));
-    if (ax::Rect iconRect; chip->layoutRect("unit_bonds_master_item_icon", iconRect))
+    if (const auto iconRect = chip->resolveRowRect("unit_bonds_master_item_icon", {0.0f, 0.0f}))
     {
         // `setLayout` draws TWO sprites: the item frame (`getItemFrameImageName(0x16,0)` = `item_frame_4.png`),
         // then the skill's `F_ICON_MST` texture on top. The frame is not a fallback.
         if (auto* frame = ax::Sprite::createWithSpriteFrameName("item_frame_4.png"))
         {
-            frame->setAnchorPoint({0.0f, 0.0f});
-            frame->setPosition({iconRect.origin.x, iconRect.origin.y});
+            layout::placeNode(frame, chip->frame(), iconRect->topLeft(), {iconRect->w, iconRect->h}, {0.0f, 0.0f});
             const ax::Size n = frame->getContentSize();
             if (n.width > 0 && n.height > 0)
-                frame->setScale(iconRect.size.width / n.width, iconRect.size.height / n.height);
+                frame->setScale(iconRect->w / n.width, iconRect->h / n.height);
             chip->addChild(frame, 2);
         }
         else
@@ -100,11 +101,10 @@ UiScene* UnitBondsLearnPlate::create(const LearnedAbility& learned, const ax::Ve
             icon = ax::Sprite::create(resolveItemFile(learned.iconFile));
         if (icon != nullptr)
         {
-            icon->setAnchorPoint({0.0f, 0.0f});
-            icon->setPosition({iconRect.origin.x, iconRect.origin.y});
+            layout::placeNode(icon, chip->frame(), iconRect->topLeft(), {iconRect->w, iconRect->h}, {0.0f, 0.0f});
             const ax::Size n = icon->getContentSize();
             if (n.width > 0 && n.height > 0)
-                icon->setScale(iconRect.size.width / n.width, iconRect.size.height / n.height);
+                icon->setScale(iconRect->w / n.width, iconRect->h / n.height);
             chip->addChild(icon, 3);
         }
         else

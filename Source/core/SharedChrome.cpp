@@ -15,6 +15,7 @@ namespace
 const res::Dir kHeaderDir("cpk_extract/apk/common/layout/header");
 const char* kHeaderLayout = "cpk_extract/apk/common/layout/header/layout_header.csv";
 const res::Dir kHeaderArt("cpk_extract/apk/common/image/ui/header");
+const res::Dir kFooterArt("cpk_extract/apk/common/image/ui/footer");
 const res::Dir kEnCommonDir("cpk_extract/apk/en__sd__resources__resources_pretutorial/image/ui/common");
 
 // The legacy Back is JP in the base common and EN only in the EN common_ext2 overlay. Register JUST that frame
@@ -64,6 +65,19 @@ bool ensureLegacyBackFrame()
 // new content read arrives by sharing a name, not by adding one.
 static const char kCommonUi[] = "cpk_extract/apk/common/image/ui/common";
 
+void ensureChromeAtlases()
+{
+    auto* sfc      = ax::SpriteFrameCache::getInstance();
+    const auto add = [sfc](const std::string& plist, const std::string& png) {
+        if (!plist.empty() && !png.empty() && ax::FileUtils::getInstance()->isFileExist(plist))
+            sfc->addSpriteFramesWithFile(plist, png);
+    };
+    if (sfc->getSpriteFrameByName("header_DecoFrame.png") == nullptr)
+        add(res::path(std::string(kCommonUi) + "/common3.plist"), res::path(std::string(kCommonUi) + "/common3.png"));
+    if (sfc->getSpriteFrameByName("mypage_under_ticker.png") == nullptr)
+        add(res::path(kFooterArt.str() + "/footer.plist"), res::path(kFooterArt.str() + "/footer.png"));
+}
+
 void appendHeaderLayout(UiLayoutConfig& cfg)
 {
     // The 27-row BASE file, not the family: the family's `sub_header*` rows belong to the legacy sub-header
@@ -88,6 +102,20 @@ void appendHeaderLayout(UiLayoutConfig& cfg)
         cfg.fontPath = ClientText::defaultFontPath();
 }
 
+void centerFooterSectionLine(UiScene* ui)
+{
+    if (ui == nullptr)
+        return;
+    // `UIFooter::setSectionLine` 0x2097fe4 / `createSectionLine` 0x2096100: frame CENTRE at the row's
+    // (640, 1100), 0.5 anchor, `setRotation(180)`; `placeNodeAnchor` flips the top-down y.
+    if (auto* node = ui->firstNode("footer_section_line"))
+        if (auto* line = dynamic_cast<ax::Sprite*>(node))
+        {
+            layout::placeNodeAnchor(line, ui->frame(), {320.0f, 1100.0f}, {0.5f, 0.5f});
+            line->setRotation(180.0f);
+        }
+}
+
 UiScene* makeSharedFooter(const char* tag)
 {
     UiLayoutConfig cfg;
@@ -97,7 +125,7 @@ UiScene* makeSharedFooter(const char* tag)
     static const std::string dir =
         res::dir("cpk_extract/common_lang/resources/Ver101_resources_common_pretutorial/layout/footer") + "/";
     cfg.csvs = {layoutFamilyCsv(dir, "layout_footer")};
-    cfg.assetDirs.push_back(res::dir("cpk_extract/apk/common/image/ui/footer") + "/");
+    cfg.assetDirs.push_back(kFooterArt.str() + "/");
     cfg.assetDirs.push_back(res::dir("cpk_extract/apk/common/image/ui/common") + "/");
     cfg.atlases.emplace_back("footer.plist", "footer.png");
     cfg.atlases.emplace_back("common3.plist", "common3.png");  // `header_DecoFrame.png`, the section line
@@ -129,22 +157,18 @@ UiScene* makeSharedFooter(const char* tag)
     }
     // Every footer tab is a button press: `GameScene::playOkSe` 0x1e7c5c8 -> System cue 0 (`se_system_common_ok_1`).
     ui->setButtonSe("se_system_common_ok_1");
-    // `UIFooter::setSectionLine` 0x2097fe4: frame CENTRE at the row's (640, 1100), 0.5 anchor, `setRotation(180)`.
-    // Top-down row, so centre `H - 1100`; the faded bg is the UIFooter's own and leaves with its slide, so not drawn.
-    constexpr float kLineRowY = 1100.0f;
+    centerFooterSectionLine(ui);
+    // Solid black under the rule (this footer has no bar): part of the scaled-in image below it is
+    // transparent. The back is the strip from the screen bottom to the line's bottom edge.
     if (auto* node = ui->firstNode("footer_section_line"))
         if (auto* line = dynamic_cast<ax::Sprite*>(node))
         {
-            const ax::Size sz  = line->getContentSize();
-            const float centre = probeResH() - kLineRowY;
-            line->setAnchorPoint({0.5f, 0.5f});
-            line->setPosition({320.0f, centre});
-            line->setRotation(180.0f);
-            // Solid black under the rule: part of the scaled-in image below it is transparent.
-            if (auto* back = ax::LayerColor::create(ax::Color32(0, 0, 0, 255), 640.0f, centre - sz.height * 0.5f))
+            constexpr float kLineRowY = 1100.0f;
+
+            const float backH = ui->frame().height - kLineRowY - line->getContentSize().height * 0.5f;
+            if (auto* back = ax::LayerColor::create(ax::Color32(0, 0, 0, 255), 640.0f, backH))
             {
-                back->setAnchorPoint({0.0f, 0.0f});
-                back->setPosition({0.0f, 0.0f});
+                layout::placeNodeAnchor(back, ui->frame(), {0.0f, ui->frame().height}, {0.0f, 0.0f});
                 ui->addChild(back, -1);
             }
         }
@@ -177,10 +201,9 @@ UiScene* makeHeaderUi(const char* tag)
 }
 
 // The client's common ground: `common_bg.png` in a 640x1136 row, so the sprite is scaled to the screen box
-// (the layout's own convention, not an aspect-fit/crop guess). Slot 0 is the fixed ground; slot 1 travels.
-bool drawCommonGround(UiSlotHost& host, const ax::Vec2& win)
+// (the layout's own convention). Slot 1 is the client's base layer (`setBaseLayer` 0x1e8596c -> getLayer(1)).
+ax::Node* makeCommonGround(const ax::Vec2& win)
 {
-    host.slot(0)->removeAllChildren();
     // `setBaseLayer` 0x1e8596c's default ground: 640x1136, centred, with the faint 6-px lattice baked in.
     // (`common_bg.png`, 640x1385, is a per-layout plate for five scenes -- not this.)
     auto* bg = ax::Sprite::create(
@@ -190,14 +213,40 @@ bool drawCommonGround(UiSlotHost& host, const ax::Vec2& win)
         logx::emit(logx::Cat::Content, logx::Level::Error, "content.missing",
                    logx::fmt("SHARED_CHROME: common_bg.png UNRESOLVED - flat ground stays"),
                    {{"logical", "common_bg.png"}, {"kind", "sprite_frame"}});
-        return false;
+        return nullptr;
     }
     const ax::Size fs = bg->getContentSize();
     bg->setAnchorPoint({0.5f, 0.5f});
     bg->setPosition({win.x * 0.5f, win.y * 0.5f});
-    host.slot(0)->addChild(bg, -10);
     printf("SHARED_CHROME: ground common_bg-2.png %.0fx%.0f centred in %.0fx%.0f\n", fs.width, fs.height, win.x, win.y);
+    return bg;
+}
+
+bool drawCommonGround(UiSlotHost& host, const ax::Vec2& win)
+{
+    host.slot(1)->removeAllChildren();
+    auto* bg = makeCommonGround(win);
+    if (bg == nullptr)
+        return false;
+    host.slot(1)->addChild(bg, -10);
     return true;
+}
+
+void refreshSharedTopBar(UiScene& header)
+{
+    for (const char* r : {"sub_header", "sub_header_back_btn", "sub_header_back_btn_label", "sub_header_label",
+                          "sub_header_result_label", "sub_header_logo"})
+        header.setRowVisible(r, false);
+    for (const auto& t : headerPlayerTexts())
+        header.setRowText(t.first, t.second);
+    header.setRowText("header_lv_caption", uiText("HEADER_UI_RANK_TITLE"));
+    header.setRowText("header_stamina_caption", uiText("HEADER_UI_STAMINA_TITLE"));
+    header.setRowText("header_player_name_label", session().str("handleName"));
+    header.setRowFill("header_stamina_bar", staminaRate());
+    header.setRowFill("header_exp_bar", expRate());
+    for (const char* r : {"header_stamina_time_caption", "header_stamina_time_label", "header_lv_up_rest_caption",
+                          "header_lv_up_rest_label", "header_dia_shrink_label"})
+        header.setRowVisible(r, false);
 }
 
 UiScene* makeSharedTopBar(const char* tag)
@@ -205,19 +254,7 @@ UiScene* makeSharedTopBar(const char* tag)
     UiScene* header = makeHeaderUi(tag);
     if (header == nullptr)
         return nullptr;
-    for (const char* r : {"sub_header", "sub_header_back_btn", "sub_header_back_btn_label", "sub_header_label",
-                          "sub_header_result_label", "sub_header_logo"})
-        header->setRowVisible(r, false);
-    for (const auto& t : headerPlayerTexts())
-        header->setRowText(t.first, t.second);
-    header->setRowText("header_lv_caption", uiText("HEADER_UI_RANK_TITLE"));
-    header->setRowText("header_stamina_caption", uiText("HEADER_UI_STAMINA_TITLE"));
-    header->setRowText("header_player_name_label", session().str("handleName"));
-    header->setRowFill("header_stamina_bar", staminaRate());
-    header->setRowFill("header_exp_bar", expRate());
-    for (const char* r : {"header_stamina_time_caption", "header_stamina_time_label", "header_lv_up_rest_caption",
-                          "header_lv_up_rest_label", "header_dia_shrink_label"})
-        header->setRowVisible(r, false);
+    refreshSharedTopBar(*header);
     return header;
 }
 
@@ -244,6 +281,9 @@ UiScene* makeLegacySubHeader(const char* tag, const std::string& title, float yO
                                      "sub_header_dvtimer"};
     cfg.backmost                  = {"sub_header"};
     cfg.texts["sub_header_label"] = title;
+    // `setSubHeaderUiLabel` 0x1e80874 builds it via createStringLabelList (asked 24 -> drawn 19, align 4, shadow=1).
+    cfg.listPathRows = {"sub_header_label"};
+    cfg.shadowRows   = {"sub_header_label"};
     for (const char* r : {"sub_header", "sub_header_back_btn", "sub_header_back_btn_label", "sub_header_label"})
         cfg.rowYOffset[r] = yOffset;
     // The back label is placed by the client from the BUTTON's row at the frame's own size (`setSubHeaderUiBtn`

@@ -5,6 +5,8 @@
 #include "ClientText.h"
 #include "HostData.h"
 #include "Resolution.h"  // layoutFamilyCsv, probeResW/H
+#include "core/UiChrome.h"
+#include "core/UiPlacement.h"  // layout:: value types + placeNodeAnchor/fromSceneRect (the single y-flip boundary)
 #include "UnitDisplay.h"
 #include "UnitView.h"
 #include "res/ResourceProvider.h"
@@ -79,18 +81,17 @@ void PartyPrepScreen::build(UiSlotHost& host)
 {
     prep::loadPrepAssets();
     paths();
-    for (int s : {1, 100, 104, 106})
+    for (int s : {1, 100})
         host.slot(s)->removeAllChildren();
     host.setOrigin({0.0f, 0.0f});
     const ax::Vec2 win = {probeResW(), probeResH()};
     if (!drawCommonGround(host, win))
-        host.slot(0)->addChild(ax::LayerColor::create(ax::Color32(18, 22, 38, 255), win.x, win.y));
+        host.slot(1)->addChild(ax::LayerColor::create(ax::Color32(18, 22, 38, 255), win.x, win.y));
 
-    _header = makeSharedTopBar("PREP_PARTY_HEADER");
-    if (_header != nullptr)
-        host.slot(104)->addChild(_header);
-    if (auto* footer = makeSharedFooter("PREP_PARTY_FOOTER"))
-        host.slot(106)->addChild(footer);
+    _header = host.chrome().ensureHeader();
+    host.chrome().slideInHeader();
+    host.chrome().ensureFooter();
+    host.chrome().slideInFooter();
     _sub = makeLegacySubHeader("PREP_PARTY_SUB", _mission.name, 0.0f, "locationnamebg.png");
     if (_sub != nullptr)
     {
@@ -166,8 +167,9 @@ void PartyPrepScreen::build(UiSlotHost& host)
     // The leader-skill plaque's CSV art has "Power" baked in; the code-drawn plate below replaces it.
     _page->setRowVisible("party_leader_skill_bg", false);
     _page->setRowVisible("mission_start_btn_item_on", false);
-    _page->setRowVisible("mission_start_pos_mark_on", true);
-    _page->setRowText("mission_start_party_name", "Party 1");
+    // The deck name is upstream data: `getDeckName` 0x1d7d330 = `SG_PARTYDECK_DEFAULT_NAME` + the 1-based
+    // deck number. No deck list here: deck 1 is active, the deck the pager's ON mark sits on.
+    _page->setRowText("mission_start_party_name", uiTextOr("SG_PARTYDECK_DEFAULT_NAME", "PARTY ") + "1");
     _page->setRowText("mission_start_friend_title", uiText("MISSION_SUPPORT_SELECT"));
     _page->setRowText("mission_start_item_title", uiText("ITEM"));
     _page->setRowText("mission_start_use_stamina", "0");
@@ -178,35 +180,38 @@ void PartyPrepScreen::build(UiSlotHost& host)
     _page->setRowText("party_leader_skill_text", uiText("NOTHING"));
     // The plaque: the row's art (`unit_ptpower_plate.png`) has "Power" baked into its left 66 px; the client's
     // batch is `unit3.png` (0x26cf5a4), whose copy is blank. Crop past the word, stretch the blank to the row.
-    if (ax::Rect pr; _page->layoutRect("party_leader_skill_bg", pr))
-        if (auto* sf = ax::SpriteFrameCache::getInstance()->getSpriteFrameByName("unit_ptpower_plate.png"))
-        {
-            // Three slices: the left rounded cap (art x 0..10, clear of the word), a stretched blank middle
-            // (66..168) and the right cap at NATURAL size (168..184) -- one stretched slice tapers the end 3x.
-            const ax::Rect fr         = sf->getRect();
-            constexpr float kLeftCap  = 10.0f;
-            constexpr float kRightCap = 16.0f;
-            constexpr float kBlankX   = 66.0f;
-            constexpr float kRightX   = 168.0f;
-            const auto slice          = [&](float srcX, float srcW, float dstX, float dstW) {
-                auto* piece = ax::Sprite::createWithSpriteFrame(sf);
-                if (piece == nullptr)
-                    return;
-                piece->setTextureRect(ax::Rect(fr.origin.x + srcX, fr.origin.y, srcW, fr.size.height));
-                piece->setAnchorPoint({0.0f, 0.0f});
-                piece->setPosition({pr.origin.x + dstX, pr.origin.y});
-                if (srcW != dstW)
-                    piece->setScaleX(dstW / srcW);
-                _page->addChild(piece);  // z 0, added last -> over the party panel's top edge
-            };
-            slice(0.0f, kLeftCap, 0.0f, kLeftCap);
-            slice(kBlankX, kRightX - kBlankX, kLeftCap, pr.size.width - kLeftCap - kRightCap);
-            slice(kRightX, fr.size.width - kRightX, pr.size.width - kRightCap, kRightCap);
-            if (auto* ic = _page->firstNode("party_leader_skill_icon"))
-                ic->setLocalZOrder(1);
-            if (auto* tx = _page->firstNode("party_leader_skill_text"))
-                tx->setLocalZOrder(1);
-        }
+    if (const auto pr = _page->rowOrigin("party_leader_skill_bg"); pr.has_value())
+        if (const auto psz = _page->rowExplicitSize("party_leader_skill_bg"); psz.has_value())
+            if (auto* sf = ax::SpriteFrameCache::getInstance()->getSpriteFrameByName("unit_ptpower_plate.png"))
+            {
+                // Three slices: the left rounded cap (art x 0..10, clear of the word), a stretched blank middle
+                // (66..168) and the right cap at NATURAL size (168..184) -- one stretched slice tapers the end 3x.
+                const ax::Rect fr           = sf->getRect();
+                constexpr float kLeftCap    = 10.0f;
+                constexpr float kRightCap   = 16.0f;
+                constexpr float kBlankX     = 66.0f;
+                constexpr float kRightX     = 168.0f;
+                const layout::LayoutFrame f = _page->frame();
+                const auto slice            = [&](float srcX, float srcW, float dstX, float dstW) {
+                    auto* piece = ax::Sprite::createWithSpriteFrame(sf);
+                    if (piece == nullptr)
+                        return;
+                    piece->setTextureRect(ax::Rect(fr.origin.x + srcX, fr.origin.y, srcW, fr.size.height));
+                    // The frame's height IS the row's (38), so pinning the TOP edge reproduces the old
+                    // bottom-edge pin exactly; x passes through unchanged.
+                    layout::placeNodeAnchor(piece, f, {pr->x + dstX, pr->y}, {0.0f, 1.0f});
+                    if (srcW != dstW)
+                        piece->setScaleX(dstW / srcW);
+                    _page->addChild(piece);  // z 0, added last -> over the party panel's top edge
+                };
+                slice(0.0f, kLeftCap, 0.0f, kLeftCap);
+                slice(kBlankX, kRightX - kBlankX, kLeftCap, psz->w - kLeftCap - kRightCap);
+                slice(kRightX, fr.size.width - kRightX, psz->w - kRightCap, kRightCap);
+                if (auto* ic = _page->firstNode("party_leader_skill_icon"))
+                    ic->setLocalZOrder(1);
+                if (auto* tx = _page->firstNode("party_leader_skill_text"))
+                    tx->setLocalZOrder(1);
+            }
     _page->setRowText("mission_start_friend_name", _companionId != 0 ? handle : "-");
     _page->setRowText("mission_start_friend_unit_name", _companionName.empty() ? "-" : _companionName);
     _page->setOnActivate([this](const std::string& row) {
@@ -235,18 +240,16 @@ void PartyPrepScreen::build(UiSlotHost& host)
     });
     for (const char* row : {"mission_start_party_change_btn", "mission_start_party_slot_save_btn",
                             "mission_start_party_slot_load_btn", "mission_start_cond_btn", "mission_start_option_btn"})
-    {
-        ax::Rect r;
-        if (_page->layoutRect(row, r))
-            _page->addTouchTarget(row, r);
-    }
+        if (const auto r = _page->resolveRowRect(row, {}); r.has_value())
+            _page->addTouchTarget(row, *r);
     // The option button's row art is a BLANK mini button (`button_mini_short1.png`); the glyph is the separate
     // `minibutton_label_function.png` (the cog pair, `common_ext2.plist`), centred on it -- the emulator's gear.
-    if (ax::Rect orr; _page->layoutRect("mission_start_option_btn", orr))
+    if (const auto orr = _page->resolveRowRect("mission_start_option_btn", {}); orr.has_value())
     {
         if (auto* gear = ax::Sprite::createWithSpriteFrameName("minibutton_label_function.png"))
         {
-            gear->setPosition({orr.origin.x + orr.size.width * 0.5f, orr.origin.y + orr.size.height * 0.5f});
+            // Old: default anchor (0,0) AT the row's centre -- bottom-left pinned to the centre point.
+            layout::placeNodeAnchor(gear, _page->frame(), orr->center(), {0.0f, 0.0f});
             _page->addChild(gear, 2);
         }
         else
@@ -255,55 +258,19 @@ void PartyPrepScreen::build(UiSlotHost& host)
                 logx::fmt("PREP_PARTY: minibutton_label_function.png UNRESOLVED - the option button draws blank"),
                 {{"logical", "minibutton_label_function.png"}, {"kind", "sprite_frame"}});
     }
-    // The deck pager: a STUB from the client's rows and arithmetic (`setScrlList` 0x26ca584 +
-    // `getMarkPosition` 0x26caff0; arrows above five decks, `createPartyPagingSprites` 0x26cab74).
-    if (ax::Rect mr; _page->layoutRect("mission_start_pos_mark_off", mr))
-    {
-        constexpr int kDecks  = 5;
-        const float rowBottom = mr.origin.y + mr.size.height;  // the mark row's y as the client folds it
-        const float x0        = mr.origin.x + (mr.size.width - static_cast<float>(kDecks) * 20.0f) * 0.5f;
-        // `y = Y - 3`, TOP-LEFT anchored -> 3 px above the row's bottom edge, hanging down 20.
-        const float markY = rowBottom - 3.0f - mr.size.height;
-        for (int i = 0; i < kDecks; ++i)
-            if (auto* off = ax::Sprite::createWithSpriteFrameName("positionmark_off.png"))
-            {
-                off->setAnchorPoint({0.0f, 0.0f});
-                off->setPosition({x0 + static_cast<float>(i) * 18.0f, markY});
-                _page->addChild(off, 1);
-            }
-        if (auto* on = ax::Sprite::createWithSpriteFrameName("positionmark_on.png"))
-        {
-            on->setAnchorPoint({0.0f, 0.0f});
-            on->setPosition({x0, markY});
-            _page->addChild(on, 2);
-        }
-        // The arrows: the parade rows' y is `-10`, and `createPartyPagingSprites` centres the sprite on the row
-        // (`Y + H*0.5 + 2`) -> centre = rowBottom - 10 + 10 + 2.
-        const float arrowY = rowBottom - 2.0f;
-        for (const float ax : {450.0f, 600.0f})
-            if (auto* arrow = ax::Sprite::createWithSpriteFrameName("quest_ev_arrow1.png"))
-            {
-                arrow->setAnchorPoint({0.5f, 0.5f});
-                arrow->setPosition({ax + 11.0f, arrowY});
-                arrow->setScaleX(ax < 500.0f ? -1.0f : 1.0f);
-                _page->addChild(arrow, 1);
-            }
-    }
-    // The CSV's own two mark rows sit on top of the stub's set, so they are hidden once their rect has been read.
-    _page->setRowVisible("mission_start_pos_mark_off", false);
-    _page->setRowVisible("mission_start_pos_mark_on", false);
-    ax::Rect fr;
-    if (_page->layoutRect("mission_start_friend_bg", fr))
-        _page->addTouchTarget("prep_friend", fr);
+    // The deck pager: the shared helper (`setScrlList` 0x26ca584 + `getMarkPosition` 0x26caff0; arrows above
+    // five decks, `createPartyPagingSprites` 0x26cab74). Deck 1 active; false return leaves CSV rows as built.
+    prep::buildDeckPager(_page, 0);
+    if (const auto fr = _page->resolveRowRect("mission_start_friend_bg", {}); fr.has_value())
+        _page->addTouchTarget("prep_friend", *fr);
 
     _strip = ax::Node::create();
     host.slot(1)->addChild(_strip);
-    ax::Rect stand;
-    if (_page->layoutRect("mission_start_unit_stand", stand))
+    if (const auto stand = _page->resolveRowRect("mission_start_unit_stand", {}); stand.has_value())
         for (int i = 0; i < kSlotCount; ++i)
-            _page->addTouchTarget("prep_slot_" + std::to_string(i),
-                                  ax::Rect(stand.origin.x + static_cast<float>(i) * kSlotPitch, stand.origin.y,
-                                           stand.size.width, stand.size.height));
+            _page->addTouchTarget(
+                "prep_slot_" + std::to_string(i),
+                layout::LayoutRect{stand->x + static_cast<float>(i) * kSlotPitch, stand->y, stand->w, stand->h});
     buildStrip();
     printf(
         "PREP_PARTY: ReadyForMissionScene %d '%s' - party %zu/5, companion %d, DEPART at 172,912 296x104;"
@@ -318,8 +285,9 @@ void PartyPrepScreen::buildStrip()
     if (_strip == nullptr || _page == nullptr)
         return;
     _strip->removeAllChildren();
-    ax::Rect stand;
-    if (!_page->layoutRect("mission_start_unit_stand", stand))
+    const auto org = _page->rowOrigin("mission_start_unit_stand");
+    const auto sz  = _page->rowExplicitSize("mission_start_unit_stand");
+    if (!org.has_value() || !sz.has_value())
     {
         printf("PREP_PARTY: `mission_start_unit_stand` has no rect - the strip stays empty\n");
         return;
@@ -327,12 +295,12 @@ void PartyPrepScreen::buildStrip()
     _page->setRowVisible("mission_start_unit_stand", false);
     // The LEADER wordmark follows the DECK's member type, not the slot index: `isLeader()` 0x1d7ef74 is
     // `memberType == 0`, and the recovered opening deck puts Rain (memberType 0) in display position 2.
-    const int leaderId = partyLeaderUnit();
-    bool leaderDrawn   = false;
+    const int leaderId          = partyLeaderUnit();
+    bool leaderDrawn            = false;
+    const layout::LayoutFrame f = _page->frame();
     for (int i = 0; i < kSlotCount; ++i)
     {
-        const float x = stand.origin.x + static_cast<float>(i) * kSlotPitch;
-        const ax::Rect slot{x, stand.origin.y, stand.size.width, stand.size.height};
+        const layout::LayoutRect slot{org->x + static_cast<float>(i) * kSlotPitch, org->y, sz->w, sz->h};
         const int id = i < static_cast<int>(_slots.size()) ? _slots[i] : 0;
         if (id > 0)
         {
@@ -340,7 +308,8 @@ void PartyPrepScreen::buildStrip()
             const bool isLeader = leaderId != 0 && id == leaderId;
             leaderDrawn |= isLeader;
             // A `PartyUnitUI` card: pedestal + static portrait, the Lv on its bottom rim and the LEADER wordmark.
-            if (auto* thumb = UnitDisplay::createStandThumb(v, slot, 1.0f, true, isLeader))
+            // The card's origin is the slot row's layout top-left; the flip lives in UnitDisplay's placement.
+            if (auto* thumb = UnitDisplay::createStandThumb(v, slot, f, 1.0f, true, isLeader))
                 _strip->addChild(thumb, 1);
         }
         else
@@ -348,14 +317,12 @@ void PartyPrepScreen::buildStrip()
             // The empty slot's `partystrage_not_equip` animation is not built; the common podium stands in.
             if (auto* plate = ax::Sprite::createWithSpriteFrameName("unit_charastand_common_small.png"))
             {
-                plate->setAnchorPoint({0.0f, 1.0f});
-                plate->setPosition({slot.origin.x, slot.origin.y + slot.size.height});
+                layout::placeNodeAnchor(plate, f, slot.topLeft(), {0.0f, 1.0f});
                 _strip->addChild(plate, 0);
             }
             if (auto* empty = ClientText::createLabel("-", 15, ax::Color32(120, 125, 140, 255)))
             {
-                empty->setAnchorPoint({0.5f, 0.5f});
-                empty->setPosition({slot.origin.x + slot.size.width * 0.5f, slot.origin.y + slot.size.height * 0.5f});
+                layout::placeNodeAnchor(empty, f, slot.center(), {0.5f, 0.5f});
                 _strip->addChild(empty, 2);
             }
         }
@@ -366,21 +333,22 @@ void PartyPrepScreen::buildStrip()
         printf("PREP_PARTY: the deck's leader unit %d is not in this party -- no LEADER wordmark drawn\n", leaderId);
     // The companion's stand in the friend panel: the same `UnitUI` card art, into the page at z 1 so the
     // friend panel's nameplate and name (raised to z 2) still draw over it.
-    ax::Rect fstand;
-    if (_companionId != 0 && _page->layoutRect("mission_start_friend_stand", fstand))
-    {
-        _page->setRowVisible("mission_start_friend_stand", false);
-        const UnitView v = unitView(_companionId);
-        if (auto* thumb = UnitDisplay::createStandThumb(v, fstand, 1.0f, true, false))
-        {
-            thumb->setName("prep_friend_card");
-            thumb->setLocalZOrder(1);
-            _page->addChild(thumb);
-        }
-        for (const char* row : {"mission_start_friend_name_plate", "mission_start_friend_unit_name"})
-            if (auto* n = _page->firstNode(row))
-                n->setLocalZOrder(2);
-    }
+    if (_companionId != 0)
+        if (const auto fo = _page->rowOrigin("mission_start_friend_stand"); fo.has_value())
+            if (const auto fs = _page->rowExplicitSize("mission_start_friend_stand"); fs.has_value())
+            {
+                _page->setRowVisible("mission_start_friend_stand", false);
+                const UnitView v = unitView(_companionId);
+                if (auto* thumb = UnitDisplay::createStandThumb(v, {fo->x, fo->y, fs->w, fs->h}, f, 1.0f, true, false))
+                {
+                    thumb->setName("prep_friend_card");
+                    thumb->setLocalZOrder(1);
+                    _page->addChild(thumb);
+                }
+                for (const char* row : {"mission_start_friend_name_plate", "mission_start_friend_unit_name"})
+                    if (auto* n = _page->firstNode(row))
+                        n->setLocalZOrder(2);
+            }
     // After the card exists: the label pass fades the unit's name against the card's own level.
     drawCompanionLabels();
 }
@@ -394,64 +362,62 @@ void PartyPrepScreen::drawCompanionLabels()
     for (const char* stale : {"prep_friend_title", "prep_item_title", "prep_friend_name", "prep_friend_rank"})
         if (auto* old = _page->firstNode(stale))
             old->removeFromParent();
-    const std::string& face = ClientText::defaultFontPath();
+    const std::string& face     = ClientText::defaultFontPath();
+    const layout::LayoutFrame f = _page->frame();
     // The two plaque titles: centred in the row, sized by the row's own column and stepped down to fit its width.
     for (const auto& [row, nodeName] : {std::pair{"mission_start_friend_title", "prep_friend_title"},
                                         std::pair{"mission_start_item_title", "prep_item_title"}})
     {
-        ax::Rect rr;
-        if (!_page->layoutRect(row, rr))
+        const auto rr = _page->resolveRowRect(row, {});
+        if (!rr.has_value())
             continue;
         const std::string text =
             uiText(row == std::string("mission_start_friend_title") ? "MISSION_SUPPORT_SELECT" : "ITEM");
-        const float size = ClientText::fitFontSize(text, face, 20.0f, rr.size.height, rr.size.width);
+        const float size = ClientText::fitFontSize(text, face, 20.0f, rr->h, rr->w);
         if (auto* lbl = ClientText::createLabel(text, size, ax::Color32(255, 255, 255, 255)))
         {
             lbl->setName(nodeName);
-            lbl->setAnchorPoint({0.5f, 0.5f});
-            lbl->setPosition({rr.origin.x + rr.size.width * 0.5f, rr.origin.y + rr.size.height * 0.5f});
+            layout::placeNodeAnchor(lbl, f, rr->center(), {0.5f, 0.5f});
             _page->addChild(lbl, 3);
         }
         _page->setRowVisible(row, false);
     }
     // The companion's own name: font 24, centred in its 244x24 row.
-    if (ax::Rect nr; _page->layoutRect("mission_start_friend_name", nr))
+    if (const auto nr = _page->resolveRowRect("mission_start_friend_name", {}); nr.has_value())
     {
         const std::string text = _companionId != 0 ? session().str("handleName") : "-";
-        const float size       = ClientText::fitFontSize(text, face, 24.0f, nr.size.height, nr.size.width);
+        const float size       = ClientText::fitFontSize(text, face, 24.0f, nr->h, nr->w);
         if (auto* lbl = ClientText::createLabel(text, size, ax::Color32(255, 255, 255, 255)))
         {
             lbl->setName("prep_friend_name");
-            lbl->setAnchorPoint({0.5f, 0.5f});
-            lbl->setPosition({nr.origin.x + nr.size.width * 0.5f, nr.origin.y + nr.size.height * 0.5f});
+            layout::placeNodeAnchor(lbl, f, nr->center(), {0.5f, 0.5f});
             _page->addChild(lbl, 3);
         }
         _page->setRowVisible("mission_start_friend_name", false);
     }
     // The rank: `common_num20`, top-left in the row's box, blinking opposite the name.
-    if (ax::Rect rr; _page->layoutRect("mission_start_friend_rank_num", rr))
+    if (const auto rr = _page->resolveRowRect("mission_start_friend_rank_num", {}); rr.has_value())
     {
         const int rank = playerState().num("UserTeamInfo", "lv");
         if (_companionId != 0)
             if (auto* num = BitmapNumber::create(res::path(kPrepRankNumFont), std::to_string(rank)))
             {
                 num->setName("prep_friend_rank");
-                num->setAnchorPoint({0.0f, 0.0f});
-                num->setPosition({rr.origin.x, rr.origin.y});
+                // Old: anchor (0,0) at the row's y-up bottom-left = the layout bottom-left corner.
+                layout::placeNodeAnchor(num, f, {rr->x, rr->y + rr->h}, {0.0f, 0.0f});
                 _page->addChild(num, 3);
             }
         _page->setRowVisible("mission_start_friend_rank_num", false);
     }
     // The blink pair is the UNIT's name against the UNIT's level; `adjustFontSize` 0x1a32968 renders 18 at 13.
-    if (ax::Rect rr; _page->layoutRect("mission_start_friend_unit_name", rr))
+    if (const auto rr = _page->resolveRowRect("mission_start_friend_unit_name", {}); rr.has_value())
     {
         const std::string text = _companionName.empty() ? "-" : _companionName;
-        const float size       = ClientText::fitFontSize(text, face, 13.0f, rr.size.height, rr.size.width);
+        const float size       = ClientText::fitFontSize(text, face, 13.0f, rr->h, rr->w);
         if (auto* lbl = ClientText::createLabel(text, size, ax::Color32(255, 255, 255, 255)))
         {
             lbl->setName("prep_friend_unit_name");
-            lbl->setAnchorPoint({0.5f, 0.5f});
-            lbl->setPosition({rr.origin.x + rr.size.width * 0.5f, rr.origin.y + rr.size.height * 0.5f});
+            layout::placeNodeAnchor(lbl, f, rr->center(), {0.5f, 0.5f});
             _page->addChild(lbl, 3);
             ClientText::runNameLevelFade(lbl, true);
         }
@@ -482,10 +448,9 @@ void PartyPrepScreen::drawCompanionLabels()
     // The summon/"esper" line is ROTATED by the client: ANCHOR_MIDDLE at the row's centre, `setRotation(90)` --
     // the glow runs horizontally beside the frame, not down it (`setLayoutFriendInfo`, `0x42b40000` = 90).
     if (auto* line = _page->firstNode("mission_start_friend_smn_line"))
-        if (ax::Rect rr; _page->layoutRect("mission_start_friend_smn_line", rr))
+        if (const auto rr = _page->resolveRowRect("mission_start_friend_smn_line", {}); rr.has_value())
         {
-            line->setAnchorPoint({0.5f, 0.5f});
-            line->setPosition({rr.origin.x + rr.size.width * 0.5f, rr.origin.y + rr.size.height * 0.5f});
+            layout::placeNodeAnchor(line, f, rr->center(), {0.5f, 0.5f});
             line->setRotation(90.0f);
         }
 }
@@ -512,20 +477,21 @@ void PartyPrepScreen::openPicker(int slot)
     _pickerIds.clear();
     _picker = ax::Node::create();
     _page->getParent()->addChild(_picker, 100);
+    // The picker is the host's own overlay on the page's slot (scene space, y-up); its geometry crosses to
+    // LAYOUT here via one frame + `fromScenePoint`/`fromSceneRect`, placed by `placeNode*` -- no raw flip.
+    const layout::LayoutFrame pf = _page->frame();
 
     auto* scrim = ax::LayerColor::create(ax::Color32(0, 0, 0, 180), probeResW(), probeResH());
     scrim->setAnchorPoint({0.0f, 0.0f});
     scrim->setPosition({0.0f, 0.0f});
     _picker->addChild(scrim);
     auto* plate = ax::LayerColor::create(ax::Color32(28, 36, 58, 245), 624.0f, 570.0f);
-    plate->setAnchorPoint({0.0f, 0.0f});
-    plate->setPosition({8.0f, 300.0f});
+    layout::placeNodeAnchor(plate, pf, layout::fromScenePoint({8.0f, 300.0f}, pf), {0.0f, 0.0f});
     _picker->addChild(plate);
     if (auto* title = ClientText::createLabel("Choose a unit for slot " + std::to_string(slot + 1), 22,
                                               ax::Color32(255, 255, 255, 255)))
     {
-        title->setAnchorPoint({0.5f, 0.5f});
-        title->setPosition({320.0f, 838.0f});
+        layout::placeNodeAnchor(title, pf, layout::fromScenePoint({320.0f, 838.0f}, pf), {0.5f, 0.5f});
         _picker->addChild(title);
     }
 
@@ -550,56 +516,59 @@ void PartyPrepScreen::openPicker(int slot)
         const UnitView v = unitView(pool[i].id);
         if (!v.found)
             continue;
-        const ax::Rect card{_cardX[i % 4], _cardY[i / 4], 148.0f, 168.0f};
-        if (auto* thumb = UnitDisplay::createStandThumb(v, card))
+        // The card's scene rect (y-up bottom-left) crosses to a LAYOUT rect once; the thumb and the hit
+        // test below share it.
+        const layout::LayoutRect card = layout::fromSceneRect({_cardX[i % 4], _cardY[i / 4], 148.0f, 168.0f}, pf);
+        if (auto* thumb = UnitDisplay::createStandThumb(v, card, pf))
             _picker->addChild(thumb, 2);
         _pickerIds.push_back(v.id);
         if (auto* name = ClientText::createLabel(unitName(v), 13, ax::Color32(255, 255, 255, 255)))
         {
-            name->setAnchorPoint({0.5f, 0.5f});
-            name->setPosition({card.origin.x + card.size.width * 0.5f, card.origin.y - 14.0f});
+            // The name sits 14 px BELOW the card (layout y-down): the card's bottom edge + 14.
+            layout::placeNodeAnchor(name, pf, {card.x + card.w * 0.5f, card.y + card.h + 14.0f}, {0.5f, 0.5f});
             _picker->addChild(name, 3);
         }
         if (auto* lv = ClientText::createLabel("Lv " + std::to_string(v.inst.lv), 11, ax::Color32(200, 205, 215, 255)))
         {
-            lv->setAnchorPoint({0.5f, 0.5f});
-            lv->setPosition({card.origin.x + card.size.width * 0.5f, card.origin.y - 28.0f});
+            layout::placeNodeAnchor(lv, pf, {card.x + card.w * 0.5f, card.y + card.h + 28.0f}, {0.5f, 0.5f});
             _picker->addChild(lv, 3);
         }
     }
     for (const auto& [label, x] : {std::pair<const char*, float>{"Remove", 60.0f}, {"Close", 380.0f}})
     {
         auto* plateBtn = ax::LayerColor::create(ax::Color32(60, 74, 108, 255), 200.0f, 48.0f);
-        plateBtn->setAnchorPoint({0.0f, 0.0f});
-        plateBtn->setPosition({x, 318.0f});
+        layout::placeNodeAnchor(plateBtn, pf, layout::fromScenePoint({x, 318.0f}, pf), {0.0f, 0.0f});
         _picker->addChild(plateBtn);
         if (auto* l = ClientText::createLabel(label, 18, ax::Color32(255, 255, 255, 255)))
         {
-            l->setAnchorPoint({0.5f, 0.5f});
-            l->setPosition({x + 100.0f, 342.0f});
+            layout::placeNodeAnchor(l, pf, layout::fromScenePoint({x + 100.0f, 342.0f}, pf), {0.5f, 0.5f});
             _picker->addChild(l);
         }
     }
     auto* tap          = ax::PointerEventListener::create();
-    tap->onPointerDown = [this](ax::PointerEvent* e) {
-        const ax::Vec2 w = e->getWorldPoint();
-        const ax::Vec2 p = (w.x == 0.0f && w.y == 0.0f) ? ax::Vec2(e->getPoint().x, probeResH() - e->getPoint().y) : w;
-        _pressedCard     = -1;
+    tap->onPointerDown = [this, pf](ax::PointerEvent* e) {
+        // The world point is scene space (y-up); `getPoint()` is screen space (y-down) -- the SAME space as
+        // layout, so the fallback needs no flip at all.
+        const ax::Vec2 w            = e->getWorldPoint();
+        const layout::LayoutPoint p = (w.x == 0.0f && w.y == 0.0f)
+                                          ? layout::LayoutPoint{e->getPoint().x, e->getPoint().y}
+                                          : layout::fromScenePoint(w, pf);
+        _pressedCard                = -1;
         for (int i = 0; i < 8; ++i)
         {
-            const ax::Rect card{_cardX[i % 4], _cardY[i / 4], 148.0f, 168.0f};
-            if (card.containsPoint(p))
+            const layout::LayoutRect card = layout::fromSceneRect({_cardX[i % 4], _cardY[i / 4], 148.0f, 168.0f}, pf);
+            if (card.contains(p))
             {
                 _pressedCard = i;
                 return true;
             }
         }
-        if (ax::Rect(60.0f, 318.0f, 200.0f, 48.0f).containsPoint(p))
+        if (layout::fromSceneRect({60.0f, 318.0f, 200.0f, 48.0f}, pf).contains(p))
         {
             assign(0);
             return true;
         }
-        if (ax::Rect(380.0f, 318.0f, 200.0f, 48.0f).containsPoint(p))
+        if (layout::fromSceneRect({380.0f, 318.0f, 200.0f, 48.0f}, pf).contains(p))
             closePicker();
         return true;  // the scrim owns every other tap
     };
@@ -703,10 +672,13 @@ void PartyPrepScreen::touchAt(float x, float y)
     const ax::Vec2 p{x, y};
     if (_picker != nullptr)
     {
+        // The probe's point is scene space (y-up); the picker's rects are layout -- one boundary conversion.
+        const layout::LayoutFrame pf = _page->frame();
+        const layout::LayoutPoint lp = layout::fromScenePoint(p, pf);
         for (int i = 0; i < 8; ++i)
         {
-            const ax::Rect card{_cardX[i % 4], _cardY[i / 4], 148.0f, 168.0f};
-            if (card.containsPoint(p))
+            const layout::LayoutRect card = layout::fromSceneRect({_cardX[i % 4], _cardY[i / 4], 148.0f, 168.0f}, pf);
+            if (card.contains(lp))
             {
                 printf("PREP_PARTY_TOUCH: (%.0f,%.0f) -> card %d\n", x, y, i + 1);
                 if (i < static_cast<int>(_pickerIds.size()))
@@ -714,13 +686,13 @@ void PartyPrepScreen::touchAt(float x, float y)
                 return;
             }
         }
-        if (ax::Rect(60.0f, 318.0f, 200.0f, 48.0f).containsPoint(p))
+        if (layout::fromSceneRect({60.0f, 318.0f, 200.0f, 48.0f}, pf).contains(lp))
         {
             printf("PREP_PARTY_TOUCH: (%.0f,%.0f) -> Remove\n", x, y);
             assign(0);
             return;
         }
-        if (ax::Rect(380.0f, 318.0f, 200.0f, 48.0f).containsPoint(p))
+        if (layout::fromSceneRect({380.0f, 318.0f, 200.0f, 48.0f}, pf).contains(lp))
         {
             printf("PREP_PARTY_TOUCH: (%.0f,%.0f) -> Close\n", x, y);
             closePicker();
@@ -731,28 +703,31 @@ void PartyPrepScreen::touchAt(float x, float y)
         return;
     }
     // The unit slots are ours, not layout rows: the client's are cloned PartyUnitUI nodes with their own tags.
+    // The page walk is layout space: one boundary conversion from the probe's scene-y-up point.
     if (_page != nullptr)
     {
-        const std::string took = _page->handleTouchAt(x, y);
+        const layout::LayoutPoint lp = layout::fromScenePoint(p, _page->frame());
+        const std::string took       = _page->handleTouchAt(lp);
         if (!took.empty())
         {
             printf("PREP_PARTY_TOUCH: (%.0f,%.0f) -> %s\n", x, y, took.c_str());
-            _page->handlePointerUp(x, y);
+            _page->handlePointerUp(lp);
             return;
         }
     }
     if (_sub != nullptr)
     {
-        const std::string took = _sub->handleTouchAt(x, y);
+        const layout::LayoutPoint lp = layout::fromScenePoint(p, _sub->frame());
+        const std::string took       = _sub->handleTouchAt(lp);
         printf("PREP_PARTY_TOUCH: (%.0f,%.0f) -> %s\n", x, y, took.empty() ? "(nothing consumed it)" : took.c_str());
-        _sub->handlePointerUp(x, y);
+        _sub->handlePointerUp(lp);
     }
 }
 
 void PartyPrepScreen::teardown(UiSlotHost& host)
 {
     closePicker();
-    for (int s : {1, 100, 104, 106})
+    for (int s : {1, 100})
         host.slot(s)->removeAllChildren();
     _sub    = nullptr;
     _header = nullptr;

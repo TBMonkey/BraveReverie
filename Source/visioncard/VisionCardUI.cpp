@@ -13,10 +13,13 @@ constexpr float kIllustDx = 33.0f, kIllustDy = 52.0f, kIllustW = 192.0f, kIllust
 constexpr float kAnimeDx = -46.0f, kAnimeDy = -68.0f, kAnimeW = 346.0f, kAnimeH = 461.0f;
 }  // namespace
 
-VisionCardUI* VisionCardUI::create(const VisionCardState& vc, const ax::Rect& objectRect, const std::string& dir)
+VisionCardUI* VisionCardUI::create(const VisionCardState& vc,
+                                   const layout::LayoutRect& objectRect,
+                                   layout::LayoutFrame frame,
+                                   const std::string& dir)
 {
     auto* c = new (std::nothrow) VisionCardUI();
-    if (c && c->initWith(vc, objectRect, dir))
+    if (c && c->initWith(vc, objectRect, frame, dir))
     {
         c->autorelease();
         return c;
@@ -25,23 +28,27 @@ VisionCardUI* VisionCardUI::create(const VisionCardState& vc, const ax::Rect& ob
     return nullptr;
 }
 
-bool VisionCardUI::initWith(const VisionCardState& vc, const ax::Rect& objectRect, const std::string& dir)
+bool VisionCardUI::initWith(const VisionCardState& vc,
+                            const layout::LayoutRect& objectRect,
+                            layout::LayoutFrame frame,
+                            const std::string& dir)
 {
     if (!Node::init())
         return false;
     setAnchorPoint(ax::Vec2(0, 0));
     if (vc.dispType == 1)
-        return buildIllust(vc, objectRect, dir);
+        return buildIllust(vc, objectRect, frame, dir);
     _anime = true;
-    return buildAnime(vc, objectRect, dir);
+    return buildAnime(vc, objectRect, frame, dir);
 }
 
-bool VisionCardUI::buildAnime(const VisionCardState& vc, const ax::Rect& objectRect, const std::string& dir)
+bool VisionCardUI::buildAnime(const VisionCardState& vc,
+                              const layout::LayoutRect& objectRect,
+                              layout::LayoutFrame frame,
+                              const std::string& dir)
 {
-    // The card's rect for SIZE_TYPE 9 (see the header): top-left = object top-left + (-46,-68), 346x461.
-    _rect.origin.x = objectRect.origin.x + kAnimeDx;
-    _rect.origin.y = objectRect.origin.y + objectRect.size.height - kAnimeDy - kAnimeH;
-    _rect.size     = ax::Size(kAnimeW, kAnimeH);
+    // The card's rect for SIZE_TYPE 9 (see the header): top-left = object top-left + (-46,-68), 346x461, LAYOUT.
+    _rect = {objectRect.x + kAnimeDx, objectRect.y + kAnimeDy, kAnimeW, kAnimeH};
 
     auto* anime = EdgeAnimePlayer::createVisionCard((int)vc.vcId, dir);
     if (!anime)
@@ -49,19 +56,21 @@ bool VisionCardUI::buildAnime(const VisionCardState& vc, const ax::Rect& objectR
         printf("VISIONCARD: anime vc=%lld: EdgeAnimePlayer::createVisionCard failed under %s\n", vc.vcId, dir.c_str());
         return false;
     }
-    // `getVisionCardAnime` 0x1a1e7bc: scale (w/192, h/256), position (x, y+h) -- the card's bottom-left, because the
-    // CGG parts carry negative y; our player negates the part y (`_ySign = -1`) and lays out from the node origin.
+    // `getVisionCardAnime` 0x1a1e7bc: scale (w/192, h/256) at the card's LAYOUT bottom-left (CGG parts carry
+    // negative y; the player negates part y); the flip is UiPlacement's, against the parent frame.
     anime->setAnchorPoint(ax::Vec2(0, 0));
     anime->setScale(kAnimeW / 192.0f, kAnimeH / 256.0f);
-    anime->setPosition(_rect.origin);
+    layout::placeNodeAnchor(anime, frame, _rect.bottomLeft(), {0.0f, 0.0f});
     addChild(anime);
     printf("VISIONCARD: anime card vc=%lld dir=%s rect (%.0f,%.0f %.0fx%.0f) scale=(%.3f,%.3f) cgs=0\n", vc.vcId,
-           dir.c_str(), _rect.origin.x, _rect.origin.y, _rect.size.width, _rect.size.height, anime->getScaleX(),
-           anime->getScaleY());
+           dir.c_str(), _rect.x, _rect.y, _rect.w, _rect.h, anime->getScaleX(), anime->getScaleY());
     return true;
 }
 
-bool VisionCardUI::buildIllust(const VisionCardState& vc, const ax::Rect& objectRect, const std::string& dir)
+bool VisionCardUI::buildIllust(const VisionCardState& vc,
+                               const layout::LayoutRect& objectRect,
+                               layout::LayoutFrame frame,
+                               const std::string& dir)
 {
     // `getTextureFileNameIconS` 0x1a1dbe8: `vc_vignette_icon_s_` + the `efb6J8AZ` id, plus `_<explain+0xc0>` when
     // the explain row has a non-zero variant -- not modelled (no fixture VC has one; absent composes the same name).
@@ -79,16 +88,13 @@ bool VisionCardUI::buildIllust(const VisionCardState& vc, const ax::Rect& object
     const ax::Size natural = spr->getContentSize();
     spr->setScale(kIllustW / natural.width, kIllustH / natural.height);
 
-    // The object row's TOP-left is (origin.x, origin.y + h) in Axmol space; the card's top-left is
-    // (dx, dy) below it in the client's y-down layout space, so its bottom edge is the expression below.
-    _rect.origin.x = objectRect.origin.x + kIllustDx;
-    _rect.origin.y = objectRect.origin.y + objectRect.size.height - kIllustDy - kIllustH;
-    _rect.size     = ax::Size(kIllustW, kIllustH);
+    // SIZE_TYPE 1: the card's top-left is (dx, dy) below the object row's top-left in LAYOUT space.
+    _rect = {objectRect.x + kIllustDx, objectRect.y + kIllustDy, kIllustW, kIllustH};
 
     spr->setAnchorPoint(ax::Vec2(0, 0));
-    spr->setPosition(_rect.origin);
+    layout::placeNodeAnchor(spr, frame, _rect.bottomLeft(), {0.0f, 0.0f});
     addChild(spr);
     printf("VISIONCARD: illust card %s natural=%.0fx%.0f -> rect (%.0f,%.0f %.0fx%.0f) [client z=4]\n", file.c_str(),
-           natural.width, natural.height, _rect.origin.x, _rect.origin.y, _rect.size.width, _rect.size.height);
+           natural.width, natural.height, _rect.x, _rect.y, _rect.w, _rect.h);
     return true;
 }

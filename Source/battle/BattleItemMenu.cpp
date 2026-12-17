@@ -8,6 +8,7 @@
 
 #include "BattleItemMenu.h"
 #include "core/Log.h"
+#include "core/UiPlacement.h"      // layout:: placement helpers (the single y-flip boundary)
 #include "res/ResourceProvider.h"  // `res::path`: a logical path resolved through the packs
 
 #include "ClientText.h"  // the client's text metrics, supersampling and the face
@@ -82,9 +83,9 @@ std::string textLookup(const char* key)
     return key;
 }
 
-// One row's rect from the client's layout CSV: `x,y,w,h,flags,name,frame,`. The empty state's reference point
-// needs the ROW's height (`ay` is a fraction of it), and reading it keeps the -14 px exact for any bucket.
-bool csvRowRect(const char* rowName, ax::Rect& out)
+// One row's rect from the client's layout CSV: `x,y,w,h,flags,name,frame,`, as a top-left LAYOUT rect (y-down);
+// the empty state's `ay` fraction needs the ROW's height, so reading it keeps the -14 px exact for any bucket.
+bool csvRowRect(const char* rowName, layout::LayoutRect& out)
 {
     std::ifstream f(res::path(kItemMenuCsv));
     if (!f)
@@ -104,8 +105,8 @@ bool csvRowRect(const char* rowName, ax::Rect& out)
         }
         if (field.size() < 6 || field[5] != rowName)
             continue;
-        out = ax::Rect(std::atof(field[0].c_str()), std::atof(field[1].c_str()), std::atof(field[2].c_str()),
-                       std::atof(field[3].c_str()));
+        out = layout::LayoutRect{(float)std::atof(field[0].c_str()), (float)std::atof(field[1].c_str()),
+                                 (float)std::atof(field[2].c_str()), (float)std::atof(field[3].c_str())};
         return true;
     }
     return false;
@@ -213,12 +214,12 @@ bool BattleItemMenu::build(float designW, const std::vector<BattleItemInput>& ba
     cfg.forceLabel.push_back("item_menu_scrl_area");
     const std::string nothing        = textLookup("ITEM_NOTHING");
     cfg.texts["item_menu_scrl_area"] = nothing;
-    ax::Rect area;
-    if (csvRowRect("item_menu_scrl_area", area) && area.size.height > 0.0f)
+    layout::LayoutRect area;
+    if (csvRowRect("item_menu_scrl_area", area) && area.h > 0.0f)
     {
         UiLayoutConfig::LabelSpec spec;
         spec.ax          = 0.5f;
-        spec.ay          = 0.5f + kEmptyDy / area.size.height;  // the client's -14 px up, as a layout fraction
+        spec.ay          = 0.5f + kEmptyDy / area.h;  // the client's -14 px up, as a layout fraction
         spec.align       = kEmptyAlign;
         spec.hasFontSize = true;
         spec.pointSize   = kEmptySize;
@@ -228,7 +229,7 @@ bool BattleItemMenu::build(float designW, const std::vector<BattleItemInput>& ba
         printf(
             "ITEMMENU: empty state '%s' in the scroll area (%.0fx%.0f): size %d, white, align %d, ay=%.4f "
             "(the client's -14 px)\n",
-            nothing.c_str(), area.size.width, area.size.height, kEmptySize, kEmptyAlign, spec.ay);
+            nothing.c_str(), area.w, area.h, kEmptySize, kEmptyAlign, spec.ay);
     }
     else
         printf("ITEMMENU: 'item_menu_scrl_area' is not in %s -- the empty state has no home\n", kItemMenuCsv);
@@ -293,27 +294,28 @@ bool BattleItemMenu::build(float designW, const std::vector<BattleItemInput>& ba
     }
     _menu->setRowVisible("item_menu_scrl_area", false);  // the empty state is for zero items only
 
-    ax::Rect panel1, iconRow, nameRow, numRow;
+    layout::LayoutRect panel1, iconRow, nameRow, numRow;
     if (!csvRowRect("item_menu_panel1", panel1) || !csvRowRect("item_icon", iconRow) ||
         !csvRowRect("item_name", nameRow) || !csvRowRect("item_num", numRow))
     {
         printf("ITEMMENU: the layout is missing a template row -- no entries\n");
         return true;
     }
-    // CSV rows are y-DOWN; this host is y-up with `designH` as the top. A row's bottom edge is the anchor.
-    const float H  = 960.0f;
-    const auto yUp = [&](const ax::Rect& r) { return H - r.origin.y - r.size.height; };
-    const ax::Vec2 p1(panel1.origin.x, yUp(panel1));
-    const ax::Vec2 dIcon(iconRow.origin.x - p1.x, yUp(iconRow) - p1.y);
-    const ax::Vec2 dName(nameRow.origin.x - p1.x, yUp(nameRow) - p1.y);
-    const ax::Vec2 dNum(numRow.origin.x - p1.x, yUp(numRow) - p1.y);
+    // CSV rows are top-left LAYOUT rects (y-down) in the menu's own 960 design frame; every position below is
+    // computed in that space and placed through UiPlacement -- no y-up conversion at the call site.
+    const layout::LayoutFrame f = _menu->frame();
+    const layout::LayoutPoint p1(panel1.x, panel1.y);
+    const layout::LayoutDelta dIcon{iconRow.x - panel1.x, iconRow.y - panel1.y};
+    const layout::LayoutDelta dName{nameRow.x - panel1.x, nameRow.y - panel1.y};
+    const layout::LayoutDelta dNum{numRow.x - panel1.x, numRow.y - panel1.y};
 
     int built = 0;
     for (std::size_t i = 0; i < rows.size(); ++i)
     {
         const float col = static_cast<float>(i % 2);
         const float row = static_cast<float>(i / 2);
-        const ax::Vec2 p(p1.x + (panel1.size.width + 4.0f) * col, p1.y - panel1.size.height * row);
+        // The strip runs DOWN in layout space (y grows downward): col = i%2, row = i/2.
+        const layout::LayoutPoint p(p1.x + (panel1.w + 4.0f) * col, p1.y + panel1.h * row);
 
         auto* panel =
             ax::Sprite::createWithSpriteFrameName(rows[i].count > 0 ? "button_item1.png" : "button_item_off.png");
@@ -326,8 +328,7 @@ bool BattleItemMenu::build(float designW, const std::vector<BattleItemInput>& ba
                         {"entry", std::to_string(i)}});
             continue;
         }
-        panel->setAnchorPoint(ax::Vec2(0.0f, 0.0f));
-        panel->setPosition(p);
+        layout::placeNode(panel, f, p, layout::drawnSize(panel), {0.0f, 0.0f});
         addChild(panel, 1);
 
         const std::string icon = itemIcon(std::to_string(rows[i].id));
@@ -336,12 +337,10 @@ bool BattleItemMenu::build(float designW, const std::vector<BattleItemInput>& ba
             auto* art = ax::Sprite::create(icon);
             if (art)
             {
-                // The client's placement (0x2028fa8..0x2029064): anchor (0.5, 0.5), the icon CENTRED on the icon row's
-                // box at the template offset, no scaling (112x112 art in a 74x68 box).
-                art->setAnchorPoint(ax::Vec2(0.5f, 0.5f));
-                const float cx = p.x + dIcon.x + iconRow.size.width * 0.5f;
-                const float cy = p.y + dIcon.y + iconRow.size.height * 0.5f;
-                art->setPosition(cx, cy);
+                // The client's placement (0x2028fa8..0x2029064): anchor (0.5, 0.5), the icon CENTRED on the icon
+                // row's box at the template offset, no scaling (112x112 art in a 74x68 box).
+                layout::placeNodeAnchor(art, f, {p.x + dIcon.dx + iconRow.w * 0.5f, p.y + dIcon.dy + iconRow.h * 0.5f},
+                                        {0.5f, 0.5f});
                 addChild(art, 2);
             }
         }
@@ -357,8 +356,7 @@ bool BattleItemMenu::build(float designW, const std::vector<BattleItemInput>& ba
         {
             ClientText::applyTo(name, fontPath(), ClientText::rasterSize(nameSize), /*wordWrap=*/false);
             name->setScale(ClientText::designScale());
-            name->setAnchorPoint(ax::Vec2(0.0f, 0.5f));
-            name->setPosition(p.x + dName.x, p.y + dName.y + nameRow.size.height * 0.5f);
+            layout::placeNodeAnchor(name, f, {p.x + dName.dx, p.y + dName.dy + nameRow.h * 0.5f}, {0.0f, 0.5f});
             addChild(name, 3);
         }
         // The count: `GraphicUtils::drawString(0x1b, "x " + N, ...)` at 0x2029260/0x2029280 with size 0x10 = 16,
@@ -370,8 +368,8 @@ bool BattleItemMenu::build(float designW, const std::vector<BattleItemInput>& ba
         {
             ClientText::applyTo(count, fontPath(), ClientText::rasterSize(countSize), /*wordWrap=*/false);
             count->setScale(ClientText::designScale());
-            count->setAnchorPoint(ax::Vec2(0.5f, 0.5f));
-            count->setPosition(p.x + dNum.x + numRow.size.width * 0.5f, p.y + dNum.y + numRow.size.height * 0.5f);
+            layout::placeNodeAnchor(count, f, {p.x + dNum.dx + numRow.w * 0.5f, p.y + dNum.dy + numRow.h * 0.5f},
+                                    {0.5f, 0.5f});
             addChild(count, 3);
         }
         ++built;

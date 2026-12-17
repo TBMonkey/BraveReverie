@@ -1,4 +1,5 @@
 #include "battle/BattlePassives.h"
+#include "battle/BattleUnitStatus.h"
 #include "unit/UnitAbilities.h"
 
 #include <map>
@@ -1663,6 +1664,94 @@ int unitListSelfCheck()
         check("total death: term capped at 100", totalStatusResistDeath(d) == 100);
         d.deathResistTerm = -30;
         check("total death: no lower clamp", totalStatusResistDeath(d) == -30);
+    }
+
+    // 44. The unit-menu status fold (AX-244a) -- `GameUtils::setUnitStatus` 0x19dcc90's totals + add-delta,
+    // against the pt12 fixtures. They are pt12/abtest-specific: a fixture that does not match SKIPs.
+    {
+        const UnitView r30           = unitView(100000102);
+        const UnitView r100          = unitView(100000106);
+        const long long r30Total[6]  = {1258, 45, 157, 64, 39, 37};
+        const long long r30Add[6]    = {114, 0, 116, 24, 0, 0};
+        const long long r100Total[6] = {3557, 126, 115, 136, 111, 104};
+        const long long r100Add[6]   = {323, 0, 0, 22, 0, 0};
+        const auto show              = [](const char* who, int lv, const UnitStatusTotals& t) {
+            std::printf("STATCHECK: %s lv%d total=", who, lv);
+            for (int i = 0; i < 6; ++i)
+                std::printf("%s%lld", i != 0 ? "/" : "", t.total[i]);
+            std::printf(" add=");
+            for (int i = 0; i < 6; ++i)
+                std::printf("%s%lld", i != 0 ? "/" : "", t.add[i]);
+            std::printf("\n");
+        };
+        const auto same = [](const long long* a, const long long* b) {
+            for (int i = 0; i < 6; ++i)
+                if (a[i] != b[i])
+                    return false;
+            return true;
+        };
+        bool r30Fit = r30.found && r30.inst.lv == 30;
+        for (const int id : {301003100, 404000200, 406000100, 409000100})
+        {
+            bool seen = false;
+            for (const UnitEquipSlot& e : r30.equip)
+                if (e.itemId == id && e.item != nullptr && e.owned)
+                    seen = true;
+            r30Fit = r30Fit && seen;
+        }
+        if (r30Fit)
+        {
+            const UnitStatusTotals t = unitMenuStatusTotals(r30);
+            show("Rain", r30.inst.lv, t);
+            check("status fold: Rain lv30 total", same(t.total, r30Total));
+            check("status fold: Rain lv30 add", same(t.add, r30Add));
+        }
+        else
+            std::printf(
+                "STATCHECK: SKIP -- 100000102 is not the lv30 Rain with gear 301003100/404000200/406000100/"
+                "409000100 (found=%d lv=%d)\n",
+                r30.found ? 1 : 0, r30.inst.lv);
+        bool r100Fit = r100.found && r100.inst.lv == 100;
+        for (const UnitEquipSlot& e : r100.equip)
+            if (e.item != nullptr && e.owned)
+                r100Fit = false;
+        if (r100Fit)
+        {
+            const UnitStatusTotals t = unitMenuStatusTotals(r100);
+            show(r100.master.nameEn.c_str(), r100.inst.lv, t);
+            check("status fold: 100000106 lv100 total", same(t.total, r100Total));
+            check("status fold: 100000106 lv100 add", same(t.add, r100Add));
+        }
+        else
+            std::printf("STATCHECK: SKIP -- 100000106 is not the gearless lv100 unit (found=%d lv=%d)\n",
+                        r100.found ? 1 : 0, r100.inst.lv);
+        // The sanity the fold owes: with every passive percent zero it reduces to `unitTotalStatAt`
+        // (base + equipFlat). A lv-1 copy, gear stripped; lv-1 passives would SKIP the identity, not fail.
+        if (r30.found)
+        {
+            UnitView bare = r30;
+            bare.equip.clear();
+            bare.inst.lv   = 1;
+            const int p[6] = {4, 5, 0, 1, 2, 3};
+            BattleUnitPassiveList ps;
+            buildUnitPassiveList(bare, ps);
+            const std::vector<EquipForPassive> eq = equipForPassive(bare);
+            bool allZero                          = true;
+            for (int i = 0; i < 6; ++i)
+                if (ps.passiveStatTotal(p[i], bare.master.tribe, bare.master.nvType, eq) != 0)
+                    allZero = false;
+            if (!allZero)
+                std::printf(
+                    "STATCHECK: SKIP sanity -- Rain lv1 carries passives; the zero-percent identity "
+                    "is not exercised\n");
+            else
+            {
+                const UnitStatusTotals t = unitMenuStatusTotals(bare);
+                for (int i = 0; i < 6; ++i)
+                    check("status sanity: zero percents == unitTotalStatAt",
+                          t.total[i] == unitTotalStatAt(bare, i, bare.inst.lv));
+            }
+        }
     }
 
     std::printf("UNITLIST: %d failure(s)\n", g_fail);

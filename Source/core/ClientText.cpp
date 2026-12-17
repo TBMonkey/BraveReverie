@@ -234,7 +234,7 @@ void runNameLevelFade(ax::Node* node, bool outFirst)
 
 float ClientText::drawnSize(float asked)
 {
-    return asked <= 6.0f ? asked : asked - 5.0f;
+    return (asked > 6.0f ? asked : 6.0f) - 5.0f;
 }
 
 ax::Label* ClientText::createLabel(const std::string& text, float size, const ax::Color32& colour)

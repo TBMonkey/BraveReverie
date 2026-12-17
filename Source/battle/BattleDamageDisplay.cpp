@@ -32,6 +32,10 @@ std::string BattleDamageDisplay::fontPath(int fontId)
     {
     case 0:
         return std::string(kFontDir) + "unit_num12.fnt";  // the dispatch's `5 -> 0`
+    case 1:  // FONT_RESOURCE_PATH id 1 = `unit_num12_green` -- the positive status delta (0x19dece4)
+        return std::string(kFontDir) + "unit_num12_green.fnt";
+    case 2:  // FONT_RESOURCE_PATH id 2 = `unit_num12_red` -- the negative status delta (same path)
+        return std::string(kFontDir) + "unit_num12_red.fnt";
     case 20:  // `font/common_num20` -- the enemy HP/break percent labels (`MissionBattleManager::
               // initializeChild`, the non-raid branch; the raid branch uses enum 18)
         return std::string(kFontDir) + "common_num20.fnt";

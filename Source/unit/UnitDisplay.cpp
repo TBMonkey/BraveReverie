@@ -36,12 +36,12 @@ constexpr float kCardNoDigitsDX = 40.0f;   // 0x42200000, relative to the plate
 constexpr float kCardNoDigitsDY = 5.0f;    // 0x40A00000
 // `BitmapLabelEx` type 9 = `font/unit_num18_outline` -- index 9 of `BitmapLabelUtil::FONT_RESOURCE_PATH`, `0x365d9c0`;
 // loader-appended `.png`. The corpus ships the `.fnt`/`.png` pair under apk and Ver101 dirs; `BitmapNumber` reads it.
-constexpr const char* kCardNumberFont = "cpk_extract/apk/common/font/unit_num18_outline.fnt";
+const char* const kCardNumberFont = unitNumberFontPath();
 
-int ti(float v)
+float ti(float v)
 {
-    return (int)v;
-}  // the client's `fcvtzs` truncation (geometry table `t(...)`)
+    return static_cast<float>((int)v);
+}  // the client's `fcvtzs` truncation (geometry table `t(...)`); float so layout braces do not narrow
 
 // `PROBE_CARD_SKIP=no,lv,...` omits elements for the probe's isolation runs (comma-separated; each element
 // is also named in the `CARDDISPLAY: element` lines, so an isolated frame can be read against a reference).
@@ -80,10 +80,14 @@ int cardPartyIcon(int unitId)
 }
 }  // namespace
 
-UnitDisplay* UnitDisplay::createHomeDot(int unitId, const std::string& spriteDir, const ax::Rect& row, int slot)
+UnitDisplay* UnitDisplay::createHomeDot(int unitId,
+                                        const std::string& spriteDir,
+                                        const layout::LayoutRect& row,
+                                        layout::LayoutFrame frame,
+                                        int slot)
 {
     auto* d = new (std::nothrow) UnitDisplay();
-    if (d && d->initWithHomeDot(unitId, spriteDir, row, slot))
+    if (d && d->initWithHomeDot(unitId, spriteDir, row, frame, slot))
     {
         d->autorelease();
         return d;
@@ -95,12 +99,14 @@ UnitDisplay* UnitDisplay::createHomeDot(int unitId, const std::string& spriteDir
 UnitDisplay* UnitDisplay::createStand(int unitId,
                                       const std::string& spriteDir,
                                       const std::string& action,
-                                      const ax::Rect& row,
+                                      const layout::LayoutRect& standRow,
+                                      const layout::LayoutRect& charaRow,
+                                      layout::LayoutFrame frame,
                                       float scale,
                                       int rarity)
 {
     auto* d = new (std::nothrow) UnitDisplay();
-    if (d && d->initWithStand(unitId, spriteDir, action, row, scale, rarity))
+    if (d && d->initWithStand(unitId, spriteDir, action, standRow, charaRow, frame, scale, rarity))
     {
         d->autorelease();
         return d;
@@ -111,12 +117,13 @@ UnitDisplay* UnitDisplay::createStand(int unitId,
 
 UnitDisplay* UnitDisplay::createCard(const UnitView& view,
                                      int listIndex,
-                                     const ax::Vec2& topLeft,
+                                     layout::LayoutFrame frame,
+                                     layout::LayoutPoint topLeft,
                                      float scale,
                                      bool active)
 {
     auto* d = new (std::nothrow) UnitDisplay();
-    if (d && d->initWithCard(view, listIndex, topLeft, scale, active))
+    if (d && d->initWithCard(view, listIndex, frame, topLeft, scale, active))
     {
         d->autorelease();
         return d;
@@ -125,7 +132,12 @@ UnitDisplay* UnitDisplay::createCard(const UnitView& view,
     return nullptr;
 }
 
-bool UnitDisplay::initWithCard(const UnitView& view, int listIndex, const ax::Vec2& topLeft, float scale, bool active)
+bool UnitDisplay::initWithCard(const UnitView& view,
+                               int listIndex,
+                               layout::LayoutFrame frame,
+                               layout::LayoutPoint topLeft,
+                               float scale,
+                               bool active)
 {
     if (!Node::init())
         return false;
@@ -139,22 +151,21 @@ bool UnitDisplay::initWithCard(const UnitView& view, int listIndex, const ax::Ve
     }
     const auto& m = view.master;
 
-    // The client's card space grows DOWNWARD from the stand's top-left; this node's origin is that corner,
-    // so a card-local `(u, v)` becomes `(u, -v)` in this node's Axum space.
-    const auto at = [](float u, float v) { return Vec2(u, -v); };
+    // The client's card space grows DOWNWARD from the stand's top-left; this node's origin is that corner, so the
+    // card-local frame is TOP-ORIGIN (`LayoutFrame{0.0f}`): `(u, v)` -> `(u, -v)`, `placeNodeAnchor` does the flip.
+    const layout::LayoutFrame cardFrame{0.0f};
 
     // 1. The stand -- `setThumUnitStand` (`0x1ac8aa0`), w2=2 = `_small`, anchor TOP_LEFT at the origin.
-    const std::string frame = smallStandFrameName(m.rarity, false);
-    auto* stand             = Sprite::createWithSpriteFrameName(frame);
+    const std::string frameName = smallStandFrameName(m.rarity, false);
+    auto* stand                 = Sprite::createWithSpriteFrameName(frameName);
     if (!stand)
     {
         logx::emit(logx::Cat::Content, logx::Level::Error, "content.missing",
-                   logx::fmt("CARDDISPLAY: stand frame '%s' UNRESOLVED (rarity=%d)", frame.c_str(), m.rarity),
-                   {{"logical", frame}, {"kind", "sprite_frame"}, {"rarity", std::to_string(m.rarity)}});
+                   logx::fmt("CARDDISPLAY: stand frame '%s' UNRESOLVED (rarity=%d)", frameName.c_str(), m.rarity),
+                   {{"logical", frameName}, {"kind", "sprite_frame"}, {"rarity", std::to_string(m.rarity)}});
         return false;
     }
-    stand->setAnchorPoint(Vec2(0.0f, 1.0f));  // ANCHOR_TOP_LEFT (the client's Vec2 argument)
-    stand->setPosition(at(0.0f, 0.0f));
+    layout::placeNodeAnchor(stand, cardFrame, {0.0f, 0.0f}, {0.0f, 1.0f});  // ANCHOR_TOP_LEFT at the origin
     addChild(stand, 0);
     const float W = stand->getContentSize().width;
     const float H = stand->getContentSize().height;
@@ -168,10 +179,11 @@ bool UnitDisplay::initWithCard(const UnitView& view, int listIndex, const ax::Ve
         if (auto* thum = Sprite::create(ills))
         {
             const UnitStandRow sr = unitStandRow(view.id);
-            thum->setAnchorPoint(Vec2(0.5f, 0.0f));  // ANCHOR_MIDDLE_BOTTOM
             thum->setScale(sr.scale * scale);
-            thum->setPosition(
-                at(ti(W * 0.5f + scale * (float)sr.offsetX), ti(H - 42.0f * scale + scale * (float)sr.offsetY)));
+            layout::placeNodeAnchor(
+                thum, cardFrame,
+                {ti(W * 0.5f + scale * (float)sr.offsetX), ti(H - 42.0f * scale + scale * (float)sr.offsetY)},
+                {0.5f, 0.0f});  // ANCHOR_MIDDLE_BOTTOM
             addChild(thum, 1);
         }
         else
@@ -185,8 +197,7 @@ bool UnitDisplay::initWithCard(const UnitView& view, int listIndex, const ax::Ve
         const std::string af = smallStandFrameName(m.rarity, true);
         if (auto* s = Sprite::createWithSpriteFrameName(af))
         {
-            s->setAnchorPoint(Vec2(0.0f, 1.0f));
-            s->setPosition(at(0.0f, 0.0f));
+            layout::placeNodeAnchor(s, cardFrame, {0.0f, 0.0f}, {0.0f, 1.0f});
             s->setVisible(active);
             addChild(s, 2);
         }
@@ -203,8 +214,7 @@ bool UnitDisplay::initWithCard(const UnitView& view, int listIndex, const ax::Ve
         const char* pf = party == 2 ? "unit_chara_label_partysub.png" : "unit_chara_label_party.png";
         if (auto* s = Sprite::createWithSpriteFrameName(pf))
         {
-            s->setAnchorPoint(Vec2(0.5f, 1.0f));
-            s->setPosition(at(ti(W * 0.5f), ti(H - kCardPartyYOff)));
+            layout::placeNodeAnchor(s, cardFrame, {ti(W * 0.5f), ti(H - kCardPartyYOff)}, {0.5f, 1.0f});
             addChild(s, 3);
         }
     }
@@ -214,8 +224,8 @@ bool UnitDisplay::initWithCard(const UnitView& view, int listIndex, const ax::Ve
     {
         if (auto* s = Sprite::createWithSpriteFrameName("favorite_star_mini.png"))
         {
-            s->setAnchorPoint(Vec2(0.0f, 1.0f));
-            s->setPosition(at(ti(kCardFavoriteX * scale), ti(kCardFavoriteY * scale)));
+            layout::placeNodeAnchor(s, cardFrame, {ti(kCardFavoriteX * scale), ti(kCardFavoriteY * scale)},
+                                    {0.0f, 1.0f});
             addChild(s, 4);
         }
     }
@@ -228,13 +238,11 @@ bool UnitDisplay::initWithCard(const UnitView& view, int listIndex, const ax::Ve
         const float capW  = cap->getContentSize().width;
         const float valW  = val ? val->textWidth() : 0.0f;
         const float u     = ti(W * 0.5f - (capW + valW) * 0.5f) + 2.0f;
-        cap->setAnchorPoint(Vec2(0.0f, 0.0f));
-        cap->setPosition(at(u, ti(H - kCardLvYOff) + 4.0f));
+        layout::placeNodeAnchor(cap, cardFrame, {u, ti(H - kCardLvYOff) + 4.0f}, {0.0f, 0.0f});
         addChild(cap, 5);
         if (val)
         {
-            val->setAnchorPoint(Vec2(0.0f, 0.0f));
-            val->setPosition(at(u + capW - 8.0f, ti(H - kCardLvYOff)));
+            layout::placeNodeAnchor(val, cardFrame, {u + capW - 8.0f, ti(H - kCardLvYOff)}, {0.0f, 0.0f});
             addChild(val, 6);
         }
         else
@@ -259,7 +267,7 @@ bool UnitDisplay::initWithCard(const UnitView& view, int listIndex, const ax::Ve
             const float w = s->getContentSize().width;
             const float h = s->getContentSize().height;
             const float u = ti(ti(W * 0.5f) - ((n % 2) ? w * 0.5f : 0.0f) - (float)(n / 2) * w) + (float)i * w;
-            s->setPosition(at(u, ti(H) - 2.0f - h));
+            layout::placeNodeAnchor(s, cardFrame, {u, ti(H) - 2.0f - h}, {0.0f, 0.0f});
             addChild(s, 7);
         }
 
@@ -271,13 +279,12 @@ bool UnitDisplay::initWithCard(const UnitView& view, int listIndex, const ax::Ve
         const std::string digits = std::to_string(listIndex);
         const int d              = digits.size() == 1 ? 20 : (digits.size() == 2 ? 10 : (digits.size() == 3 ? 0 : -10));
         const float u            = ti(ti(W * 0.5f) - kCardNoPlateDX) + (float)d;
-        plate->setAnchorPoint(Vec2(0.0f, 1.0f));
-        plate->setPosition(at(u, ti(H - kCardNoPlateDY)));
+        layout::placeNodeAnchor(plate, cardFrame, {u, ti(H - kCardNoPlateDY)}, {0.0f, 1.0f});
         addChild(plate, 8);
         if (BitmapNumber* num = BitmapNumber::create(res::path(kCardNumberFont), digits))
         {
-            num->setAnchorPoint(Vec2(0.0f, 1.0f));
-            num->setPosition(at(u + kCardNoDigitsDX, ti(H - kCardNoPlateDY) + kCardNoDigitsDY));
+            layout::placeNodeAnchor(num, cardFrame, {u + kCardNoDigitsDX, ti(H - kCardNoPlateDY) + kCardNoDigitsDY},
+                                    {0.0f, 1.0f});
             addChild(num, 9);
         }
         else
@@ -287,12 +294,14 @@ bool UnitDisplay::initWithCard(const UnitView& view, int listIndex, const ax::Ve
                 {{"logical", kCardNumberFont}, {"kind", "font"}});
     }
 
-    setPosition(topLeft);
+    // The node's origin is the card's TOP-LEFT corner in LAYOUT space against the caller's page frame;
+    // `placeNodeAnchor` does the flip. The card's own children stay in the top-origin card frame below.
+    layout::placeNodeAnchor(this, frame, topLeft, {0.0f, 0.0f});
     printf(
         "CARDDISPLAY: id=%d frame='%s' %gx%g at (%.0f,%.0f) scale=%.2f active=%d index=%d party=%d "
         "favorite=%d lv=%d stars=%d/%d\n",
-        view.id, frame.c_str(), W, H, topLeft.x, topLeft.y, scale, active ? 1 : 0, listIndex, party, view.inst.favorite,
-        view.inst.lv, filled, n);
+        view.id, frameName.c_str(), W, H, topLeft.x, topLeft.y, scale, active ? 1 : 0, listIndex, party,
+        view.inst.favorite, view.inst.lv, filled, n);
     fflush(stdout);
     return true;
 }
@@ -300,7 +309,9 @@ bool UnitDisplay::initWithCard(const UnitView& view, int listIndex, const ax::Ve
 bool UnitDisplay::initWithStand(int unitId,
                                 const std::string& spriteDir,
                                 const std::string& action,
-                                const ax::Rect& row,
+                                const layout::LayoutRect& standRow,
+                                const layout::LayoutRect& charaRow,
+                                layout::LayoutFrame frame,
                                 float scale,
                                 int rarity)
 {
@@ -309,16 +320,16 @@ bool UnitDisplay::initWithStand(int unitId,
 
     _unitId = unitId;
 
-    // The stand frame (`UnitDetailCommonScene::setUnitAnime` `0x25c4980`): `getUnitStandImageName` 3rd arg 1 = large,
-    // `ANCHOR_MIDDLE_BOTTOM` (relocation `0x3970330`) at the row's bottom-centre = this node's origin; added FIRST.
+    // `setUnitAnime` 0x25c4980 stand half: large rarity frame, ANCHOR_MIDDLE_BOTTOM at the STAND row's
+    // bottom-centre (this node's origin), scale 1.0, added FIRST.
     _standFrame = standFrameName(rarity);
     if (!_standFrame.empty())
     {
-        if (auto* frame = Sprite::createWithSpriteFrameName(_standFrame))
+        if (auto* stand = Sprite::createWithSpriteFrameName(_standFrame))
         {
-            frame->setAnchorPoint(Vec2(0.5f, 0.0f));  // Vec2::ANCHOR_MIDDLE_BOTTOM
-            frame->setPosition(Vec2(0.0f, 0.0f));
-            addChild(frame);
+            stand->setAnchorPoint(Vec2(0.5f, 0.0f));  // Vec2::ANCHOR_MIDDLE_BOTTOM
+            stand->setPosition(Vec2(0.0f, 0.0f));
+            addChild(stand);
         }
         else
         {
@@ -329,15 +340,18 @@ bool UnitDisplay::initWithStand(int unitId,
         }
     }
 
-    // `UnitDetailCommonScene::setUnitAnime` (`0x25c4980`): the wait anime at the row's bottom-centre, scaled
-    // by the caller. In Axmol space the row's `origin.y` is already the bottom edge.
+    // `setUnitAnime` 0x25c4980 anime half: wait anime at the CHARA row's bottom-centre, scale `scale` on the
+    // player only; local offset = the two rows' bottom-centre delta (layout y grows DOWN, local space y-up).
     _player = EdgeAnimePlayer::create(unitId, action, spriteDir);
     if (!_player)
         return false;
-    addChild(_player);
+    const float standCx = standRow.x + standRow.w * 0.5f;
+    const float standBy = standRow.y + standRow.h;
+    _player->setPosition((charaRow.x + charaRow.w * 0.5f) - standCx, standBy - (charaRow.y + charaRow.h));
+    _player->setScale(scale);
+    addChild(_player, 1);
 
-    setPosition(Vec2(row.origin.x + row.size.width * 0.5f, row.origin.y));
-    setScale(scale);
+    layout::placeNodeAnchor(this, frame, {standCx, standBy}, {0.0f, 0.0f});
     return true;
 }
 
@@ -375,13 +389,14 @@ bool UnitDisplay::armed() const
 // The party/list slot is a `UnitUI` card: pedestal (`setThumUnitStand` 0x1ac8aa0) + the static `unit_ills_<id>`
 // portrait (`updateUnitThum` 0x1aced58, `F_UNIT_MST` scale/offset); the card scale is seeded 1.0 at +0x230.
 UnitDisplay* UnitDisplay::createStandThumb(const UnitView& view,
-                                           const ax::Rect& row,
+                                           const layout::LayoutRect& row,
+                                           layout::LayoutFrame frame,
                                            float scale,
                                            bool showLv,
                                            bool isLeader)
 {
     auto* d = new (std::nothrow) UnitDisplay();
-    if (d && d->initWithStandThumb(view, row, scale, showLv, isLeader))
+    if (d && d->initWithStandThumb(view, row, frame, scale, showLv, isLeader))
     {
         d->autorelease();
         return d;
@@ -390,7 +405,12 @@ UnitDisplay* UnitDisplay::createStandThumb(const UnitView& view,
     return nullptr;
 }
 
-bool UnitDisplay::initWithStandThumb(const UnitView& view, const ax::Rect& row, float scale, bool showLv, bool isLeader)
+bool UnitDisplay::initWithStandThumb(const UnitView& view,
+                                     const layout::LayoutRect& row,
+                                     layout::LayoutFrame frame,
+                                     float scale,
+                                     bool showLv,
+                                     bool isLeader)
 {
     if (!Node::init())
         return false;
@@ -403,11 +423,11 @@ bool UnitDisplay::initWithStandThumb(const UnitView& view, const ax::Rect& row, 
         return false;
     }
     const auto& m = view.master;
-    // The node's origin is the row's TOP-LEFT and card-local y grows DOWN, as in `initWithCard`.
-    setPosition(Vec2(row.origin.x, row.origin.y + row.size.height));
-    const auto at = [](float u, float v) { return Vec2(u, -v); };
-    _standFrame   = smallStandFrameName(m.rarity, false);
-    auto* stand   = Sprite::createWithSpriteFrameName(_standFrame);
+    // The node's origin is the row's LAYOUT top-left and card-local y grows DOWN (top-origin frame), as in `initWithCard`.
+    layout::placeNodeAnchor(this, frame, row.topLeft(), {0.0f, 0.0f});
+    const layout::LayoutFrame cardFrame{0.0f};
+    _standFrame = smallStandFrameName(m.rarity, false);
+    auto* stand = Sprite::createWithSpriteFrameName(_standFrame);
     if (stand == nullptr)
     {
         logx::emit(logx::Cat::Content, logx::Level::Error, "content.missing",
@@ -415,8 +435,7 @@ bool UnitDisplay::initWithStandThumb(const UnitView& view, const ax::Rect& row, 
                    {{"logical", _standFrame}, {"kind", "sprite_frame"}, {"rarity", std::to_string(m.rarity)}});
         return false;
     }
-    stand->setAnchorPoint(Vec2(0.0f, 1.0f));  // ANCHOR_TOP_LEFT (the client's Vec2 argument)
-    stand->setPosition(at(0.0f, 0.0f));
+    layout::placeNodeAnchor(stand, cardFrame, {0.0f, 0.0f}, {0.0f, 1.0f});  // ANCHOR_TOP_LEFT at the origin
     addChild(stand, 0);
     const float W            = stand->getContentSize().width;
     const float H            = stand->getContentSize().height;
@@ -427,10 +446,11 @@ bool UnitDisplay::initWithStandThumb(const UnitView& view, const ax::Rect& row, 
         if (auto* thum = Sprite::create(ills))
         {
             const UnitStandRow sr = unitStandRow(view.id);
-            thum->setAnchorPoint(Vec2(0.5f, 0.0f));  // ANCHOR_MIDDLE_BOTTOM
             thum->setScale(sr.scale * scale);
-            thum->setPosition(
-                at(ti(W * 0.5f + scale * (float)sr.offsetX), ti(H - 42.0f * scale + scale * (float)sr.offsetY)));
+            layout::placeNodeAnchor(
+                thum, cardFrame,
+                {ti(W * 0.5f + scale * (float)sr.offsetX), ti(H - 42.0f * scale + scale * (float)sr.offsetY)},
+                {0.5f, 0.0f});  // ANCHOR_MIDDLE_BOTTOM
             addChild(thum, 1);
         }
         else
@@ -448,13 +468,11 @@ bool UnitDisplay::initWithStandThumb(const UnitView& view, const ax::Rect& row, 
         const float capW  = cap->getContentSize().width;
         const float valW  = val ? val->textWidth() : 0.0f;
         const float u     = ti(W * 0.5f - (capW + valW) * 0.5f) + 2.0f;
-        cap->setAnchorPoint(Vec2(0.0f, 0.0f));
-        cap->setPosition(at(u, ti(H - kCardLvYOff) + 4.0f));
+        layout::placeNodeAnchor(cap, cardFrame, {u, ti(H - kCardLvYOff) + 4.0f}, {0.0f, 0.0f});
         lv->addChild(cap, 2);
         if (val)
         {
-            val->setAnchorPoint(Vec2(0.0f, 0.0f));
-            val->setPosition(at(u + capW - 8.0f, ti(H - kCardLvYOff)));
+            layout::placeNodeAnchor(val, cardFrame, {u + capW - 8.0f, ti(H - kCardLvYOff)}, {0.0f, 0.0f});
             lv->addChild(val, 3);
         }
         else
@@ -471,8 +489,7 @@ bool UnitDisplay::initWithStandThumb(const UnitView& view, const ax::Rect& row, 
     {
         if (auto* ldr = Sprite::createWithSpriteFrameName("unit_chara_label_leader.png"))
         {
-            ldr->setAnchorPoint(Vec2(0.5f, 1.0f));
-            ldr->setPosition(at(ti(W * 0.5f), ti(H - 6.0f)));
+            layout::placeNodeAnchor(ldr, cardFrame, {ti(W * 0.5f), ti(H - 6.0f)}, {0.5f, 1.0f});
             addChild(ldr, 4);
         }
         else
@@ -483,7 +500,11 @@ bool UnitDisplay::initWithStandThumb(const UnitView& view, const ax::Rect& row, 
     return true;
 }
 
-bool UnitDisplay::initWithHomeDot(int unitId, const std::string& spriteDir, const ax::Rect& row, int slot)
+bool UnitDisplay::initWithHomeDot(int unitId,
+                                  const std::string& spriteDir,
+                                  const layout::LayoutRect& row,
+                                  layout::LayoutFrame frame,
+                                  int slot)
 {
     if (!Node::init())
         return false;
@@ -506,9 +527,9 @@ bool UnitDisplay::initWithHomeDot(int unitId, const std::string& spriteDir, cons
     _phase = (slot * 3 + 1) % 11;
     _player->setAnimeCounter(_phase);
 
-    // The client's anchor: the anime sits at the row box's bottom-centre. In Axmol space the row's
-    // `origin.y` is already the bottom edge, so the client's `y + h` is this `origin.y`.
-    setPosition(Vec2(row.origin.x + row.size.width * 0.5f, row.origin.y));
+    // The client's anchor: the anime sits at the row box's bottom-centre -- in LAYOUT space
+    // `(x + w*0.5, y + h)`; `placeNodeAnchor` does the flip against `frame`.
+    layout::placeNodeAnchor(this, frame, {row.x + row.w * 0.5f, row.y + row.h}, {0.0f, 0.0f});
     setScale(kHomeDotScale);
     setLocalZOrder(kHomeDotZ[(slot >= 0 && slot < 5) ? slot : 0]);
     return true;

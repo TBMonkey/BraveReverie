@@ -26,22 +26,23 @@ bool UiScrollList::init(ax::Node* parent, const Spec& spec)
 {
     if (parent == nullptr)
         return false;
-    _clipRect   = spec.clip;
-    _barRect    = spec.bar;
-    _rowH       = spec.rowHeight;
-    _topInset   = std::max(0.0f, spec.topInset);
-    _clipH      = spec.clip.size.height;
-    _barH       = spec.bar.size.height;
-    _barW       = spec.bar.size.width;
-    _barOriginY = spec.bar.origin.y;
+    _frame    = spec.frame;
+    _clipRect = spec.clip;
+    _barRect  = spec.bar;
+    _rowH     = spec.rowHeight;
+    _topInset = std::max(0.0f, spec.topInset);
+    _clipH    = spec.clip.h;
+    _barH     = spec.bar.h;
+    _barW     = spec.bar.w;
 
-    auto* clip = ax::ClippingNode::create();
-    auto* stencil =
-        ax::LayerColor::create(ax::Color32(255, 255, 255, 255), spec.clip.size.width, spec.clip.size.height);
+    // The clip node: the stencil is the clip's own box; the node's position is the y-up scene rect's origin.
+    const auto clipScene = layout::toSceneRect(_clipRect, _frame);
+    auto* clip           = ax::ClippingNode::create();
+    auto* stencil        = ax::LayerColor::create(ax::Color32(255, 255, 255, 255), _clipRect.w, _clipRect.h);
     stencil->setAnchorPoint({0.0f, 0.0f});
     clip->setStencil(stencil);
     clip->setAlphaThreshold(0.05f);
-    clip->setPosition({spec.clip.origin.x, spec.clip.origin.y});
+    clip->setPosition({clipScene.origin.x, clipScene.origin.y});
     parent->addChild(clip);
     _clip = clip;
 
@@ -49,13 +50,19 @@ bool UiScrollList::init(ax::Node* parent, const Spec& spec)
     _clip->addChild(_content);
     if (spec.shadows)
     {
+        // The fades sit INSIDE the clip's edges (old pixels): the top strip hangs from clip.topLeft() with the
+        // (0,1) anchor, the bottom strip is lifted by its own height so its (0,0) anchor lands on clip.bottom.
         const auto shadow = [&spec, this, parent](const char* file, bool top) {
             auto* s = ax::Sprite::create(spec.barArtDir + file);
             if (s == nullptr)
                 return;
-            s->setAnchorPoint({0.0f, top ? 1.0f : 0.0f});
-            s->setScaleX(spec.clip.size.width / std::max(1.0f, s->getContentSize().width));
-            s->setPosition({spec.clip.origin.x, spec.clip.origin.y + (top ? spec.clip.size.height : 0.0f)});
+            const float sh = s->getContentSize().height;
+            s->setScaleX(_clipRect.w / std::max(1.0f, s->getContentSize().width));
+            if (top)
+                layout::placeNode(s, _frame, _clipRect.topLeft(), {_clipRect.w, sh}, {0.0f, 1.0f});
+            else
+                layout::placeNode(s, _frame, {_clipRect.x, _clipRect.bottomLeft().y - sh}, {_clipRect.w, sh},
+                                  {0.0f, 0.0f});
             parent->addChild(s, 5);
         };
         shadow("scrollarea_shadow_top.png", true);
@@ -73,8 +80,9 @@ bool UiScrollList::init(ax::Node* parent, const Spec& spec)
     };
     if (_barW <= 0.0f || _barH <= 0.0f)
         return true;
-    _barLayer = ax::Node::create();
-    _barLayer->setPosition({spec.bar.origin.x, spec.bar.origin.y});
+    const auto barScene = layout::toSceneRect(_barRect, _frame);
+    _barLayer           = ax::Node::create();
+    _barLayer->setPosition({barScene.origin.x, barScene.origin.y});
     parent->addChild(_barLayer, 10);
     // The track is a 16 px column at the bar row's right edge; the parts are 16x10 / 16x16 / 16x8.
     const float trackX = _barW - 16.0f;
@@ -156,6 +164,7 @@ float UiScrollList::thumbH() const
     return std::max(kThumbMin, std::min(th, _barH));
 }
 
+// Internal y-up scene-local math (the bar layer's own frame, not layout): the thumb's bottom edge.
 float UiScrollList::thumbBottom() const
 {
     const float th     = thumbH();
@@ -182,6 +191,18 @@ void UiScrollList::apply()
     }
     if (_handle != nullptr)
         _handle->setPosition({0.0f, y + th * 0.5f - 15.0f});
+}
+
+void UiScrollList::placeContentNode(ax::Node* node,
+                                    layout::LayoutPoint topLeft,
+                                    layout::LayoutSize drawn,
+                                    ax::Vec2 axmolAnchor)
+{
+    if (node == nullptr || _content == nullptr)
+        return;
+    // The content node's local layout frame is `LayoutFrame{0.0f}`: layout `(x, y)` -> local scene `(x, -y)`.
+    layout::placeNode(node, layout::LayoutFrame{0.0f}, topLeft, drawn, axmolAnchor);
+    _content->addChild(node);
 }
 
 void UiScrollList::scrollBy(float d)
@@ -217,44 +238,47 @@ void UiScrollList::update(float dt)
     apply();
 }
 
-bool UiScrollList::inClip(const ax::Vec2& p) const
+bool UiScrollList::inClip(layout::LayoutPoint p) const
 {
-    return _clipRect.containsPoint(p);
+    return _clipRect.contains(p);
 }
 
-bool UiScrollList::inBar(const ax::Vec2& p) const
+bool UiScrollList::inBar(layout::LayoutPoint p) const
 {
-    return _barLayer != nullptr && _barW > 0.0f && _barRect.containsPoint(p);
+    return _barLayer != nullptr && _barW > 0.0f && _barRect.contains(p);
 }
 
-int UiScrollList::rowAt(const ax::Vec2& p) const
+int UiScrollList::rowAt(layout::LayoutPoint p) const
 {
     if (!inClip(p) || _rowH <= 0.0f)
         return -1;
-    const float local = (_clipRect.origin.y + _clipRect.size.height - p.y) + _scrollPx - _topInset;
+    const float local = contentPoint(p).y - _topInset;
     if (local < 0.0f)
         return -1;
     const int index = static_cast<int>(local / _rowH);
     return index >= 0 ? index : -1;
 }
 
-bool UiScrollList::startDrag(const ax::Vec2& p)
+bool UiScrollList::startDrag(layout::LayoutPoint p)
 {
     if (_maxScroll <= 0.0f)
         return false;
     if (inBar(p))
     {
+        // Layout bar math: the thumb's TOP is `travel * (scroll/max)` below the bar's top edge (top at scroll=0,
+        // bottom at max), so a track click takes progress DIRECTLY -- the y-up `(1 - prog)` inversion is gone.
         const float th     = thumbH();
         const float travel = std::max(0.0f, _barH - th);
-        const float tb     = _barRect.origin.y + thumbBottom();
-        if (p.y >= tb && p.y <= tb + th)
-            _barGrab = p.y - tb;
+        const float p0     = _maxScroll > 0.0f ? _scrollPx / _maxScroll : 0.0f;
+        const float tbTop  = _barRect.y + travel * p0;
+        if (p.y >= tbTop && p.y <= tbTop + th)
+            _barGrab = p.y - tbTop;
         else
         {
             _barGrab          = th * 0.5f;
-            const float local = p.y - _barRect.origin.y - _barGrab;
+            const float local = p.y - _barRect.y - _barGrab;
             const float prog  = travel > 0.0f ? std::max(0.0f, std::min(local / travel, 1.0f)) : 0.0f;
-            _scrollPx         = (1.0f - prog) * _maxScroll;
+            _scrollPx         = prog * _maxScroll;
             apply();
         }
         _barDragging = true;
@@ -275,7 +299,7 @@ bool UiScrollList::startDrag(const ax::Vec2& p)
     return true;
 }
 
-void UiScrollList::dragTo(const ax::Vec2& p)
+void UiScrollList::dragTo(layout::LayoutPoint p)
 {
     if (_barDragging)
     {
@@ -283,9 +307,9 @@ void UiScrollList::dragTo(const ax::Vec2& p)
         const float travel = std::max(0.0f, _barH - th);
         if (travel <= 0.0f)
             return;
-        const float local = p.y - _barRect.origin.y - _barGrab;
+        const float local = p.y - _barRect.y - _barGrab;
         const float prog  = std::max(0.0f, std::min(local / travel, 1.0f));
-        _scrollPx         = (1.0f - prog) * _maxScroll;
+        _scrollPx         = prog * _maxScroll;
         apply();
         return;
     }
@@ -293,11 +317,13 @@ void UiScrollList::dragTo(const ax::Vec2& p)
         return;
     _dragDist = std::max(_dragDist, std::fabs(p.y - _dragStartY));
     _point    = p;
-    _scrollPx = std::max(0.0f, std::min(_dragStartScroll + (p.y - _dragStartY), _maxScroll));
+    // Layout y-down: finger UP decreases p.y, so the MINUS maps it to a growing scrollOffset (same physical
+    // direction as the old y-up `+ (p.y - _dragStartY)`).
+    _scrollPx = std::max(0.0f, std::min(_dragStartScroll - (p.y - _dragStartY), _maxScroll));
     apply();
 }
 
-bool UiScrollList::endDrag(const ax::Vec2& p)
+bool UiScrollList::endDrag(layout::LayoutPoint p)
 {
     (void)p;
     if (_barDragging)
@@ -308,8 +334,9 @@ bool UiScrollList::endDrag(const ax::Vec2& p)
     if (!_dragging)
         return false;
     _dragging = false;
-    // The client: `newest - oldest` of the 5-sample ring, and only a delta over 8 px is a flick.
-    const float delta = _ring[kFrameRing - 1].y - _ring[0].y;
+    // The client: `newest - oldest` of the 5-sample ring, and only a delta over 8 px is a flick. In layout y the
+    // ring order flips, so `ring[0] - ring[last]` IS the old y-up `ring[last] - ring[0]` -- same clamp/scale/sign.
+    const float delta = _ring[0].y - _ring[kFrameRing - 1].y;
     if (std::fabs(delta) > kFlickMin)
     {
         const float clamped = std::max(-kAccelLimit, std::min(delta * kFlickHalf, kAccelLimit));

@@ -649,10 +649,10 @@ bool BattleActors::playEnemyFade(Actor& a, int deadEffect)
            se == 0x2f ? "MonsterUnit::deadFadeOut 0x1b6a724 -> playSystemSe(0x2f)"
                       : "MonsterUnit::deadFadeOut 0x1b6a74c -> playSystemSe(0x30)");
     printf(
-        "RGB(%d,%d,%d) over %.2fs, hold %.2fs, fade %.2fs; %d shake step(s) x %.2fs, amplitude 0..%d px; "
-        "system SE 0x%02x\n",
+        "BATTLEACTOR: enemy %d '%s' -- DEATH: %s (deadEffect %d): RGB(%d,%d,%d) over %.2fs, hold %.2fs, "
+        "fade %.2fs; %d shake step(s) x %.2fs, amplitude 0..%d px; system SE 0x%02x\n",
         -a.slot, a.name.c_str(), what, deadEffect, (int)tint.r, (int)tint.g, (int)tint.b, tintIn, hold, outDur, steps,
-        step, ampX, se);
+        step, ampX, (unsigned)se);
     fflush(stdout);
     return true;
 }

@@ -39,6 +39,8 @@ public:
 
     /** The return button's own row name, so a caller can log or test it. */
     static const char* returnRow() { return "item_menu_return"; }
+    /** The menu's own UiScene -- the top screen while it is open (shared-surface direct target). */
+    UiScene* uiScene() const { return _menu; }
     // The return button's own (asymmetric) slide -- see the definition in the .cpp.
     void slideReturnButton(float sign);
 

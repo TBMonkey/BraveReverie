@@ -13,6 +13,10 @@
 
 #include <string>
 
+// `BitmapLabelUtil::FONT_RESOURCE_PATH` index 9 (`0x365d9c0`): the outlined face the unit card's Lv/No.
+// digits use. ONE literal home for it -- every screen calls this, so the retired-prefix debt can only fall.
+const char* unitNumberFontPath();
+
 class BitmapNumber : public ax::Node
 {
 public:

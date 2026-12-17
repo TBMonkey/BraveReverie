@@ -102,7 +102,7 @@ public:
 
     // The stat-up sisters, one read: `getAtkUpPer` 0x1c1aa30, `getDefUpPer` 0x1c1ac2c, `getIntlUpPer` 0x1c1add8,
     // `getMndUpPer` 0x1c1af84 (hp 0x1c1b1c0 / mp 0x1c1b2e0). Each sums `getParam(idx)` over `getList(1)` (0 atk, 1 def,
-    // 2 intl, 3 mnd), then the equip/tribe (list 7) / element-weapon terms; THIS METHOD IS THE LIST-1 TERM ONLY.
+    // 2 intl, 3 mnd, 4 hp, 5 mp), then the equip/tribe (list 7) / element-weapon terms; THIS IS THE LIST-1 TERM ONLY.
     int statUpPer(int paramIdx) const { return totalParam(1, paramIdx, -1); }
 
     /** LIST 7 -- the TRIBE pair. `BattleUnit::isTribe(int)` 0x1bca88c reads the unit's tribe STRING from a
@@ -133,19 +133,25 @@ public:
     // hand1.getElemAtk(e) + hand2.getElemAtk(e), and when `sum > 0` the row's `param(arg)` is added ONCE (`csel gt`).
     int elementWeaponStatUpPer(int paramIdx, const std::vector<EquipForPassive>& equip) const;
 
-    // The three getters' TAIL (`0x1c1aba0-bc`): with the bool set (the stat total passes 1) the total is CAPPED --
-    // `min(total, isNvp() ? 600.0f : 400.0f)`, `isNvp()` 0x1cf9308 = `UnitMst+0x210 == 2` (the host's `nvType`); a
-    // null master caps at 400; the host's two sourceable terms (list 1 + list 7) sum where the client's five do.
+    // The stat getters' TAIL (`0x1c1aba0-bc`): with the bool set the total is CAPPED -- `min(total,
+    // isNvp() ? 600.0f : 400.0f)`, `isNvp()` 0x1cf9308 = `UnitMst+0x210 == 2` (the host's `nvType`). paramIdx
+    // 4/5 (HP/MP: `getHpUpPer` 0x1c1b1c0 / `getMpUpPer` 0x1c1b2e0) read ewArg 1/2 and NO list-7 tribe term.
     int passiveStatTotal(int paramIdx,
                          const std::string& tribeCsv,
                          int nvType,
                          const std::vector<struct EquipForPassive>& equip) const
     {
-        // the element-weapon getter's own value indices: 3 atk, 5 def, 4 intl, 6 mnd (NOT paramIdx+1)
-        const int ewArg = paramIdx == 0 ? 3 : paramIdx == 1 ? 5 : paramIdx == 2 ? 4 : 6;
-        const int total = statUpPer(paramIdx) + tribeStatUpPer(paramIdx, tribeCsv) +
-                          equipCategoryStatUpPer(paramIdx + 1, equip) + equipIdStatUpPer(paramIdx + 1, equip) +
-                          elementWeaponStatUpPer(ewArg, equip);
+        // the element-weapon getter's own value indices: 3 atk, 5 def, 4 intl, 6 mnd, 1 hp, 2 mp
+        const int ewArg = paramIdx == 0   ? 3
+                          : paramIdx == 1 ? 5
+                          : paramIdx == 2 ? 4
+                          : paramIdx == 3 ? 6
+                          : paramIdx == 4 ? 1
+                                          : 2;  // paramIdx 5
+        // the HP/MP getters call no `isTribe` (0x1c1b1c0/0x1c1b2e0): list 7 is the 0..3 family only
+        const int tribe = paramIdx >= 4 ? 0 : tribeStatUpPer(paramIdx, tribeCsv);
+        const int total = statUpPer(paramIdx) + tribe + equipCategoryStatUpPer(paramIdx + 1, equip) +
+                          equipIdStatUpPer(paramIdx + 1, equip) + elementWeaponStatUpPer(ewArg, equip);
         const int cap   = nvType == 2 ? 600 : 400;
         return total > cap ? cap : total;
     }
@@ -209,3 +215,11 @@ std::vector<int> setupUnitEquipAbilityList(const UnitView& v, std::set<int>& pre
 /** `BattleCharacter::setEquipPassive` 0x1c2a9f4's passive half for ONE ability: `getCommandType() == 1` (`+0x148`),
  * then one `BattlePassiveParam` per proc (`+0xa8` on '@', each phase's `+0xd8` on ','); returns the count added. */
 int appendEquipAbilityPassive(BattleUnitPassiveList& list, int abilityId);
+
+/** The equipment the passive getters read, as the host knows it: `UnitView.equip`'s owned slots with a master
+ *  row (the former MainScene.cpp static; the enemy guard stays in that wrapper). */
+std::vector<EquipForPassive> equipForPassive(const UnitView& v);
+
+/** `buildUnitPassiveList` -- ONE unit's passive list from that exact UnitView: learned abilities, then the
+ *  equipment share, then the EQUIPPED vision card's learn rows (only when `visionCardId != 0`). Count added. */
+int buildUnitPassiveList(const UnitView& v, BattleUnitPassiveList& out);

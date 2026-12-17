@@ -12,8 +12,8 @@ namespace
 const res::Dir kPackDir("cpk_extract/en/resources/Ver112_resources_pretutorial/spritestudio/title_animation");
 
 // PHASE STATE is file-scope, not a MainScene member: those statics live inside its `#if AX_PROBE_LINE == 2` block
-// (the guard-leak shape). This module is 3.x-only. `rowRect` = the row's rect, or false with a message.
-bool rowRect(UiScene* ui, const std::string& row, const char* what, ax::Rect& out);
+// (the guard-leak shape). This module is 3.x-only. `rowRect` = the row's LAYOUT-space rect, or false + message.
+bool rowRect(UiScene* ui, const std::string& row, const char* what, layout::LayoutRect& out);
 
 UiScene* s_ui    = nullptr;
 ax::Node* s_fade = nullptr;  // the cover, whose `FadeIn(1.0)` IS the gate
@@ -30,11 +30,13 @@ int buildMotions(UiScene* ui, const TitleFormat& fmt)
     // does, so it ADDS only the wordmark (cut out of the panel) and the two streaks the cut-out masks.
     if (fmt.logoMotion && !fmt.logoRow.empty())
     {
-        if (ax::Rect r; rowRect(ui, fmt.logoRow, fmt.name.c_str(), r))
+        if (layout::LayoutRect r; rowRect(ui, fmt.logoRow, fmt.name.c_str(), r))
         {
             if (auto* motion = Ss5Motion::create(fmt.logoMotion, fmt.packDir))
             {
-                motion->setPosition(Vec2(r.origin.x, r.origin.y + r.size.height));
+                // The logo pack takes the row's LEFT/TOP EDGE: anchor (0,0) at the layout top-left, flipped by
+                // `placeNodeAnchor`.
+                layout::placeNodeAnchor(motion, ui->frame(), r.topLeft(), {0.0f, 0.0f});
                 motion->setLocalZOrder(100);
                 ui->addChild(motion);
                 ++drawn;
@@ -52,11 +54,12 @@ int buildMotions(UiScene* ui, const TitleFormat& fmt)
     // and its parts sit at (0,0) -- so the row's centre IS the prompt's centre.
     if (fmt.promptMotion && !fmt.promptRow.empty())
     {
-        if (ax::Rect r; rowRect(ui, fmt.promptRow, fmt.name.c_str(), r))
+        if (layout::LayoutRect r; rowRect(ui, fmt.promptRow, fmt.name.c_str(), r))
         {
             if (auto* motion = Ss5Motion::create(fmt.promptMotion, fmt.packDir))
             {
-                motion->setPosition(Vec2(r.origin.x + r.size.width * 0.5f, r.origin.y + r.size.height * 0.5f));
+                // The prompt sits at the row's CENTRE (`addPlayer` x,y + `getTouchStartOffset()` = ZERO).
+                layout::placeNodeAnchor(motion, ui->frame(), r.center(), {0.0f, 0.0f});
                 motion->setLocalZOrder(255);  // the client's recovered z for the touch pack
                 ui->addChild(motion);
                 ++drawn;
@@ -72,11 +75,14 @@ int buildMotions(UiScene* ui, const TitleFormat& fmt)
     return drawn;
 }
 
-/** The row's rect, or false with a message. A missing row is a hard error: a stale fallback hides it. */
-bool rowRect(UiScene* ui, const std::string& row, const char* what, ax::Rect& out)
+/** The row's rect in LAYOUT space, or false with a message. A missing row is a hard error: a stale fallback hides it. */
+bool rowRect(UiScene* ui, const std::string& row, const char* what, layout::LayoutRect& out)
 {
-    if (ui->layoutRect(row, out))
+    if (const auto r = ui->resolveRowRect(row, {}))
+    {
+        out = *r;
         return true;
+    }
     printf("TITLE FORMAT: '%s' row '%s' is not in this layout - it cannot be placed\n", what, row.c_str());
     return false;
 }
@@ -137,7 +143,7 @@ bool buildAuthoredTitleFormat(UiScene* ui)
     // ---- the cover -----------------------------------------------------------------------------------
     if (fmt.coverFrame.empty())
         printf("TITLE FORMAT: '%s' has no cover - the clear colour is the background\n", fmt.name.c_str());
-    else if (ax::Rect r; rowRect(ui, fmt.coverRow, fmt.name.c_str(), r))
+    else if (layout::LayoutRect r; rowRect(ui, fmt.coverRow, fmt.name.c_str(), r))
     {
         // A frame NAME comes from a loaded plist atlas; a PATH (contains a '/') is an authored file of our own --
         // which is what an alternate title needs, since the client's cover is a plist frame and ours is not.
@@ -145,14 +151,11 @@ bool buildAuthoredTitleFormat(UiScene* ui)
         if (auto* cover =
                 coverIsPath ? Sprite::create(fmt.coverFrame) : Sprite::createWithSpriteFrameName(fmt.coverFrame))
         {
-            // The client puts the node at the row's TOP-LEFT (`Vec2::ANCHOR_TOP_LEFT`); `layoutRect` reports the BOTTOM
-            // edge, so the top is `origin.y + height` -- taking the centre from the sprite's size keeps 640x656 out.
-            const float nodeX = r.origin.x;
-            const float nodeY = r.origin.y + r.size.height;
-            const float w     = cover->getContentSize().width;
-            const float h     = cover->getContentSize().height;
-            cover->setAnchorPoint(Vec2(0.5f, 0.5f));
-            cover->setPosition(Vec2(nodeX + w * 0.5f, nodeY - h * 0.5f));
+            // The client pins the node at the row's TOP-LEFT; the centre takes the sprite's size (640x656 out),
+            // anchor (0.5, 0.5) at that corner, flipped by `placeNodeAnchor`.
+            const float w = cover->getContentSize().width;
+            const float h = cover->getContentSize().height;
+            layout::placeNodeAnchor(cover, ui->frame(), {r.x + w * 0.5f, r.y + h * 0.5f}, {0.5f, 0.5f});
             // The client's own phase 1: `setOpacity(0)` then `FadeIn(1.0f)` (0x1e590f8..0x1e5911c), and
             // `m_state = 1` so `updateEvent` starts polling it (0x1e59180). This sprite is the gate.
             cover->setOpacity(0);
@@ -160,11 +163,12 @@ bool buildAuthoredTitleFormat(UiScene* ui)
             ui->addChild(cover, 4);  // under the SS5 players' recovered z 100 / 255
             s_fade = cover;
             ++drawn;
+            const ax::Vec2 topLeft = layout::toScenePoint(r.topLeft(), ui->frame());
             printf(
                 "TITLE FORMAT: '%s' phase 1 - cover frame '%s' %gx%g at row '%s' top-left (%.0f,%.0f) "
                 "-> centre (%.0f,%.0f), setOpacity(0) + FadeIn(1.0) [TitleScene::setTitle]\n",
-                fmt.name.c_str(), fmt.coverFrame.c_str(), w, h, fmt.coverRow.c_str(), nodeX, nodeY, nodeX + w * 0.5f,
-                nodeY - h * 0.5f);
+                fmt.name.c_str(), fmt.coverFrame.c_str(), w, h, fmt.coverRow.c_str(), topLeft.x, topLeft.y,
+                topLeft.x + w * 0.5f, topLeft.y - h * 0.5f);
         }
         else
             printf("TITLE FORMAT: '%s' cover frame '%s' is not in any loaded atlas\n", fmt.name.c_str(),

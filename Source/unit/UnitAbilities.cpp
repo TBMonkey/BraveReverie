@@ -89,8 +89,8 @@ const std::map<std::string, std::vector<LearnRow>>& learnTable()
 {
     static const std::map<std::string, std::vector<LearnRow>> table = [] {
         std::map<std::string, std::vector<LearnRow>> out;
-        bool ok                 = false;
-        const std::string& data = readArtifact("PROBE_ABILITY_LEARN", "ffbe/unit_ability_learn.tsv", ok);
+        bool ok                = false;
+        const std::string data = readArtifact("PROBE_ABILITY_LEARN", "ffbe/unit_ability_learn.tsv", ok);
         if (!ok)
             return out;
         std::size_t pos = 0;
@@ -159,8 +159,8 @@ const std::map<std::pair<int, int>, AbilityDef>& defTable()
 {
     static const std::map<std::pair<int, int>, AbilityDef> table = [] {
         std::map<std::pair<int, int>, AbilityDef> out;
-        bool ok                 = false;
-        const std::string& data = readArtifact("PROBE_ABILITY_DEFS", "ffbe/ability_def.tsv", ok);
+        bool ok                = false;
+        const std::string data = readArtifact("PROBE_ABILITY_DEFS", "ffbe/ability_def.tsv", ok);
         if (!ok)
             return out;
         std::size_t pos = 0;

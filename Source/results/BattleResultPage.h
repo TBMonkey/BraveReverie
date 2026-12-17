@@ -27,12 +27,15 @@ namespace ss5
 {
 class Clip;
 }
+namespace fx
+{
+class UiEffectLayer;
+}
 
 namespace result
 {
-/** The hand-over between result pages: fade to black, run `swap` at the darkest point, fade back in. The observed
- *  behaviour is a small fade out, the (instant) load, then a fade in; the DURATION is the observation, not a recovered
- *  constant. Shared so the live path and the probe cannot drift apart. */
+/** The result-page hand-over used by the probe: fade to black, run `swap` at the darkest point, fade back in.
+ *  The live path now uses UiScreenRouter's scrimFade transition (same observed 0.12 s fade). */
 void swapWithFade(ax::Node* owner, std::function<void()> swap, float seconds = 0.12f);
 class Page : public UiScreen
 {
@@ -42,6 +45,8 @@ public:
 
     const char* debugName() const override { return pageName(_kind); }
     void build(UiSlotHost& host) override;
+    void teardown(UiSlotHost& host) override;
+    void setInputEnabled(bool on) override;
 
     /** Rows the page tried to resolve, and how many of those resolved -- the build's own score, logged. */
     int rowsAsked() const { return _rowsAsked; }
@@ -56,8 +61,8 @@ public:
     void setNextAction(std::function<void()> action) { _nextAction = std::move(action); }
     /** Fires the Next button's action -- the same path a tap takes, so a headless run can prove the transition. */
     void pressNext();
-    /** Drive the REAL tap walk at a point in the screen's LOCAL space (axmol y-up, the `layoutRect` convention) --
-     *  the same space the pointer listener feeds. Returns the row consumed ("" = nothing under the point). */
+    /** Drive the REAL tap walk at a point in the screen's LOCAL space (axmol y-up, converted once via
+     *  `fromScenePoint`). Returns the row consumed ("" = nothing under the point). */
     std::string tapAt(float localX, float localY);
 
 private:
@@ -75,6 +80,8 @@ private:
     void challengeUpdate();
     // The footer (`setLayoutFooter` + `setRematchBtn`): the Repeat and Next buttons, and the companion plate.
     void buildFooter();
+    // `ResultBaseScene::setGradation(103)` 0x2440230: the looping top-light effect in layer 103 on every result page.
+    void buildGradation(UiSlotHost& host);
     // The shared result footer's three buttons (Repeat / Next / Helper), built onto the page from the rects in
     // `rows` (the base layout's `*_btn_offset` rows) -- the summary and the objective page both use this.
     void buildFooterButtons(UiScene& rows, bool companionLine = false);
@@ -87,7 +94,8 @@ private:
     const Model& _model;
     const Form& _form;
     PageKind _kind;
-    UiScene* _page = nullptr;
+    UiScene* _page               = nullptr;
+    fx::UiEffectLayer* _topLight = nullptr;
     // The achieved stars: one player per just-completed row, created after its 0.5 s stagger.
     std::vector<Ss5MotionT<qresult::Motion>*> _challengeFx;
     std::vector<ax::RefPtr<ss5::Clip>> _compClips;  // state 3's per-row completion effects (the runtime player)

@@ -14,7 +14,7 @@
 namespace
 {
 constexpr const char* kMasterCols[]    = {"beastId",      "rare",    "maxLv",     "skillId", "elementResist",
-                                          "statusResist", "boardId", "dispOrder", "nameJp"};
+                                          "statusResist", "boardId", "dispOrder", "nameJp",  "thumImage"};
 constexpr std::size_t kMasterColsCount = sizeof(kMasterCols) / sizeof(kMasterCols[0]);
 constexpr const char* kPieceCols[]     = {"beastId", "pieceId", "bit", "type", "value", "cpCost", "rare"};
 constexpr std::size_t kPieceColsCount  = sizeof(kPieceCols) / sizeof(kPieceCols[0]);
@@ -132,6 +132,7 @@ const BeastTables& tables()
                 beast.boardId       = toInt(f[6]);
                 beast.dispOrder     = toInt(f[7]);
                 beast.nameJp        = f[8];
+                beast.thumImage     = f[9];  // `getThumImage()` +0xe0, token `79YMZxpD` -- the party box's portrait
                 parseBeastResistArrays(beast);
                 out.items[{beast.beastId, beast.rare}] = beast;
             }

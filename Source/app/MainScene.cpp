@@ -2,7 +2,7 @@
 // stage prints what it consulted, so a capture is readable without a debugger.
 // Why its own module: it owns the app's `init`/`update`, the capture cadence and the mode table.
 // The mode list and each mode's own protocol are documented at the switch below.
-// Not modelled: the client's own scene manager (the mode table stands in) and each scene's game logic.
+// Not yet wired: the client scene manager (UiScreenRouter exists; the mode table stands in), screen logic.
 // Assets resolve through the search paths; the effect's own directory is added, which is what makes its
 // relative refs (`effect_resource/...`, `../textures/...`, `../models/...`) resolve.
 // OURS: the capture protocol, the frame ceiling and the capture default.
@@ -14,12 +14,19 @@
 #include "AppPaths.h"
 #include "ClientText.h"
 #include "core/Log.h"
+#include "core/UiInputSurface.h"
+#include "core/UiChrome.h"
+#include "core/UiScreenRouter.h"
+#include "core/SharedChrome.h"
 #include "res/ResourceProvider.h"  // the face + the client's text metrics
 #include "UiScene.h"
 #include "RuntimeProbe.h"
 #include "IntroPages.h"  // the tester build's opening pages (ours, not the client's baked-art tutorial)
 #include "VortexFlow.h"  // PROBE_MODE=vortex: the Dimensional Vortex chain, plain rows  // PROBE_MODE=runtime: the slot rack + the transition runner (the screen runtime)
-#include "VideoNode.h"   // PROBE_MODE=video: the two-stream VP9 video probe
+#include "party/UnitTopScene.h"     // Manage Party (200): PROBE_MODE=unittop + the play walk's Home->Units
+#include "party/UnitMenuScene.h"    // the filled-slot submenu pushed from Manage Party (AX-240a)
+#include "unit/UnitDetailScreen.h"  // the pushed unit detail page (Status view)
+#include "VideoNode.h"              // PROBE_MODE=video: the two-stream VP9 video probe
 #include "ss5/Ss5Gate.h"
 #include "ss5/SS5Player.h"           // the vendored SpriteStudio player, now built on 3.x
 #include "EdgeAnimePlayer.h"         // the unit/monster sprite player (EdgeAnime)
@@ -53,6 +60,7 @@
 #include "BattleTurnResult.h"  // the seed + the turn alternation (observable)
 #include "DamageCalc.h"        // the client's damage arithmetic, ported (BattleCalc)
 #include "BmbEffect.h"         // the client's own Bishamon runtime (the A/B pair for the Effekseer path)
+#include "fx/UiEffectLayer.h"  // looping UI effect layers (the result pages' top light)
 #include "UnitDisplay.h"       // the display-mode component over EdgeAnimePlayer
 #include "UnitView.h"          // the instance view (master + the player's own row)
 #include "UnitAbilities.h"     // the learned-skill list (the shipped half of the client's ability builder)
@@ -62,6 +70,7 @@
 #include "results/BattleResultPage.h"
 #include "results/BattleResultProbe.h"  // PROBE_MODE=result: the result forms and their pack state
 #include "equip/EquipSelfCheck.h"       // PROBE_MODE=equipcheck: the gear record + store fixture
+#include "core/UiNavSelfCheck.h"        // PROBE_MODE=navcheck: the screen-runtime spine's fixture
 #include "results/BattleResultReply.h"
 #include "HostData.h"     // the data layer: session, player state, UI text, unit index, party
 #include "HomeScene.h"    // the home hub (client scene id 100)
@@ -82,21 +91,44 @@
 
 using namespace ax;
 
-// The mode a screen has handed the process to; read once by the next scene's init (requestSceneMode).
-static std::string g_sceneMode;
-// The scene that DEPARTED into the current battle. `exitResult` returns here; the client keeps the same thing on its
-// scene stack, and this host has no stack, so it is carried across the scene change (a file-scope, like g_sceneMode).
+// The scene that DEPARTED into the current battle; `exitResult` returns here (file-scope, as the client's
+// scene stack holds it across the in-place router transition).
 static std::string g_battleCaller;
+static SlotTransition modeFadeTransition();
 // DEPARTURE, sanctioned: no calling scene recorded -> the nexus, loudly. The client always knows its
 // caller; this host cannot, and "leave the results screen up" is the worse failure (DEPARTURES 2).
 constexpr const char* kNexusMode = "vortex";  // the list-shaped selector
-// One-shot: the incoming scene starts black and fades in (`BaseScene::setFadeIn` 0x1e3a9c4's 20/update step).
-static bool g_sceneFadeIn = false;
+// Guards against a double tap starting two title fade sheets; reset when the title is built/routed.
+static bool s_titleLeaving = false;
+
+static UiScene* makeTitleUi(MainScene* self);
+static std::vector<UnitTopSlot> resolveUnitTopSlots(int& deckNoOut);
+static bool unitTopMixAutoVisible();
+
+// `UiScene` owns the row hit walk; its `_inputEnabled` gate is what a screen transition flips on every screen node.
+static void setSceneInputRecursive(ax::Node* root, bool on)
+{
+    if (root == nullptr)
+        return;
+    if (auto* ui = dynamic_cast<UiScene*>(root))
+        ui->setInputEnabled(on);
+    for (auto* child : root->getChildren())
+        setSceneInputRecursive(child, on);
+}
 
 // Defined out-of-line: `_battleActors` is a `std::unique_ptr` to a type the header only forward-declares, so
 // this is the one TU that sees the complete type.
-MainScene::MainScene()  = default;
-MainScene::~MainScene() = default;
+MainScene::MainScene() : _input(std::make_unique<UiInputSurface>(this)), _router(std::make_unique<UiScreenRouter>(this))
+{
+    _input->attach(&_router->host());
+    _input->setInitialized(false);
+    _input->setTouchEnableCallback(
+        [this] { return _router != nullptr && !_router->isTransitioning() && !_transitioning; });
+}
+MainScene::~MainScene()
+{
+    _router.reset();  // owned result pages reference _resultFlow; tear them down before members do
+}
 
 // Defined next to `battleRepeatOff()` (the reload pair's own option); forward-declared because the footer's
 // press handler and enable pass both read it and they sit far above that block.
@@ -518,12 +550,13 @@ static std::string resolveWitness(const std::string& dir)
 // A version gate turns 2.x's loader SIGSEGV on an over-version file into a legible refusal.
 static int probeEffectBinaryVersion(const std::string& path)
 {
-    auto data = FileUtils::getInstance()->getDataFromFile(path);
-    if (data.isNull() || data.getSize() < 16)
+    auto data       = FileUtils::getInstance()->getDataFromFile(path);
+    const auto size = data.getSize();
+    if (data.isNull() || size < 16)
         return 0;
     const auto* b = static_cast<const unsigned char*>(data.getBytes());
-    const auto n  = data.getSize();
-    for (size_t i = 0; i + 16 <= n; ++i)
+    const auto n  = static_cast<std::size_t>(size);
+    for (std::size_t i = 0; i + 16 <= n; ++i)
     {
         if (b[i] == 'B' && b[i + 1] == 'I' && b[i + 2] == 'N' && b[i + 3] == '_' && b[i + 8] == 'S' &&
             b[i + 9] == 'K' && b[i + 10] == 'F' && b[i + 11] == 'E')
@@ -734,32 +767,13 @@ static std::vector<int> actElemMask(const std::vector<int>& base, const std::str
     return out;
 }
 
-/** The equipment the passive getters read, as the host knows it: `UnitView.equip`'s owned slots with a
- *  master row. Monsters have none (their state carries a MonsterPartId, not a UnitView). */
+/** The equipment the passive getters read: `UnitView.equip`'s owned slots with a master row. Monsters have
+ *  none (the guard stays here); the reader itself is shared -- BattlePassives.h's `equipForPassive(UnitView)`. */
 static std::vector<EquipForPassive> equipForPassive(const BattleUnitState& u)
 {
-    std::vector<EquipForPassive> out;
     if (u.enemy)
-        return out;
-    for (const UnitEquipSlot& e : unitView(u.unitId).equip)
-    {
-        if (e.item == nullptr || !e.owned)
-            continue;
-        EquipForPassive f;
-        f.id           = e.item->id;
-        f.category     = e.item->category;
-        f.slot         = e.slot;  // the client's hand ids are the vector's entries 0/1 = our slots 1/2
-        f.isWeapon     = e.item->isWeapon();
-        f.isOneHand    = e.item->isOneHandWeapon();
-        f.twoHandOnly  = e.item->isTwoHandOnlyWeapon();
-        f.twoHandKnown = e.item->twoHandKnown;
-        // the element bytes, positionally: Jn6BbR2P token k is getElemAtk(k+1)'s byte (normalized
-        // 0/1 by the setter), parsed once on the master row (parseEquipResistArrays).
-        for (int i = 0; i < 8; ++i)
-            f.elemAtk[i] = e.item->elemAtk[i];
-        out.push_back(f);
-    }
-    return out;
+        return {};
+    return equipForPassive(unitView(u.unitId));
 }
 
 // Calculation formula (0x1b277b0; `G5HbL0vM` on MonsterPartsMst+0x2e8) = <mode>:<base>,<a>[,<b>] -- mode 1 only
@@ -1113,14 +1127,14 @@ void playBattleDecideSe(int reserveCmd)
 // createGameSpriteByImage(..., `ffbe_bg`) (0x1e58f2c, overload 0x1a4624c), so the `ffbe_bg` row positions it.
 static ax::Node* addTitleBackground(UiScene* ui, const std::string& imagePath, bool fade)
 {
-    ax::Rect r;
-    if (!ui->layoutRect("ffbe_bg", r))
+    const auto rect = ui->resolveRowRect("ffbe_bg", {});
+    if (!rect)
         return nullptr;
     auto* bg = Sprite::create(imagePath);
     if (!bg)
         return nullptr;
-    bg->setAnchorPoint(Vec2(0.0f, 1.0f));  // Vec2::ANCHOR_TOP_LEFT
-    bg->setPosition(Vec2(r.origin.x, r.origin.y + r.size.height));
+    // The client puts the node at the row's TOP-LEFT (`Vec2::ANCHOR_TOP_LEFT`); `placeNode` does the flip.
+    layout::placeNode(bg, ui->frame(), rect->topLeft(), layout::drawnSize(bg), {0.0f, 1.0f});
     // The FADE belongs to the title only: `setTitle` fades the background in (this+0x5e8), while
     // `TitleUtils::setLayoutBackground` 0x1a1c450 draws `ffbe_bg` unconditionally -- replaying it washed every menu.
     if (fade)
@@ -1129,10 +1143,11 @@ static ax::Node* addTitleBackground(UiScene* ui, const std::string& imagePath, b
         bg->runAction(FadeIn::create(1.0f));
     }
     ui->addChild(bg, -1);  // behind every layout row
+    const ax::Vec2 top = layout::toScenePoint(rect->topLeft(), ui->frame());
     printf(
         "TITLEBG: '%s' at the `ffbe_bg` row's top-left (%.0f,%.0f), ANCHOR_TOP_LEFT, %s "
         "[createGameSpriteByImage 0x1a4624c]\n",
-        imagePath.c_str(), r.origin.x, r.origin.y + r.size.height,
+        imagePath.c_str(), top.x, top.y,
         fade ? "setOpacity(0) + FadeIn(1.0)" : "drawn immediately (setLayoutBackground, no fade)");
     return bg;
 }
@@ -1193,25 +1208,727 @@ static bool s_playMode = false;  // PROBE_MODE=play. FILE-SCOPE, not a member: t
                                  // cannot see a MainScene member.
 static float kPlayHold = 0.0f;   // 0 = WAIT FOR A CLICK (the default; see the advance below)
 
-// ---- the home screen's one builder, OUTSIDE both line guards: the three call sites spelled
-// `makeHomeUi()` + `addChild(ui, 5)` + `_ui = ui` by hand, and the click-to-rebuild must REPOINT `_ui`.
-UiScene* MainScene::buildHomeScreen()
+// Unit-route transition times from the binary: scrim fade +0x39c = 0.2 s (BaseScene ctor);
+// push delay +0x458 = 0.1 s (pushScene 0x1e7b314); pop delay +0x3da3d70a = 0.08 s (popScene 0x1e7b398).
+static constexpr float kUnitScrimFade      = 0.200f;
+static constexpr float kUnitMenuOpenDelay  = 0.100f;
+static constexpr float kUnitMenuCloseDelay = 0.080f;
+
+// ---- the home screen's one builder, OUTSIDE both line guards. `UiScreenRouter` owns the top-level screens;
+// these two adapters keep the existing layout builders while routing Title/Home/Vortex/UnitTop through it.
+struct MainScene::RouterScreen : public UiScreen
+{
+    MainScene* _owner;
+    RouteScreen _kind;
+    bool _showIntro;
+    bool _startBgm;
+    UiScene* _ui    = nullptr;
+    ax::Node* _flow = nullptr;
+    std::unique_ptr<UnitTopScreen> _unitTopScreen;
+    std::unique_ptr<UnitMenuScreen> _unitMenuScreen;      // the pushed submenu, when open
+    std::unique_ptr<UnitDetailScreen> _unitDetailScreen;  // the pushed detail page, when open
+    UiSlotHost* _unitMenuHost = nullptr;
+    // Unit-route transitions: menu open/close are fixed-delay cuts; detail open/back are the client's
+    // changeScene scrim (layer-107 black rect, 0.2 s in/out, swap under full cover). Not a per-slot fade.
+    enum class ScrimPhase
+    {
+        None,
+        In,
+        Countdown,
+        Out
+    };
+    ScrimPhase _scrimPhase = ScrimPhase::None;
+    bool _scrimToDetail    = false;    // true = menu->detail; false = detail back to a fresh UnitTop
+    float _scrimElapsed    = 0.0f;     // seconds accumulated in the current In/Out phase
+    int _scrimCounter      = 0;        // the client's +0x55c gate counter
+    ax::Node* _scrim       = nullptr;  // the layer-107 rect, created on demand
+    // The menu open delay (pushScene 0x1e7b314 arms DelayTime +0x458 = 0.1 s when zero): the request is
+    // stored at press; tick() builds the menu once the delay has run.
+    bool _pendingScrimCut  = false;  // scrim allocation failed: cut on the next tick, never inside a callback
+    bool _pendingMenuOpen  = false;
+    float _menuOpenElapsed = 0.0f;
+    int _menuSlot          = -1;
+    UnitView _menuView;
+    bool _menuLeader = false;
+    layout::LayoutRect _menuStandRect;
+    int _menuDeckNo = -1;
+    // Menu close delay (popScene 0x1e7b398: DelayTime +0x458 = 0.08 s): cancel SE at press, then a 0.08 s
+    // wait and an immediate unfaded pop -- no scrim, the page beneath stays.
+    bool _pendingMenuClose  = false;
+    float _menuCloseElapsed = 0.0f;
+    // PROBE_TOUCH drive state for this route's screens (the unit-top page is not `_ui`).
+    std::vector<layout::LayoutPoint> _probeSeq;
+    int _probeSeqIdx      = -1;
+    bool _probeParsed     = false;
+    bool _allowInput      = true;
+    bool _introOpen       = false;
+    ax::Node* _introPages = nullptr;
+
+    RouterScreen(MainScene* owner, RouteScreen kind, bool showIntro, bool startBgm)
+        : _owner(owner), _kind(kind), _showIntro(showIntro), _startBgm(startBgm)
+    {}
+
+    const char* debugName() const override
+    {
+        switch (_kind)
+        {
+        case RouteScreen::Title:
+            return "title";
+        case RouteScreen::Home:
+            return "home";
+        case RouteScreen::Vortex:
+            return "vortex";
+        case RouteScreen::UnitTop:
+            return "unit-top";
+        }
+        return "route";
+    }
+    int sceneId() const override
+    {
+        switch (_kind)
+        {
+        case RouteScreen::Title:
+            return 4;
+        case RouteScreen::Home:
+            return 100;
+        case RouteScreen::Vortex:
+            return 601;
+        case RouteScreen::UnitTop:
+            return 200;
+        }
+        return 0;
+    }
+
+    void build(UiSlotHost& host) override
+    {
+        // Top-level routes compose chrome on the shared rack (Home/Title/UnitTop) or own an inner rack
+        // (Vortex); GateScene::onSceneVisible 0x2199648 slides the shared bar out.
+        if (_kind == RouteScreen::Vortex)
+        {
+            host.chrome().clearTicker();
+            host.chrome().slideOutHeader();
+            host.chrome().slideOutFooter();
+        }
+        else if (_kind == RouteScreen::UnitTop)
+        {
+            // UnitTop updates the existing shared header/footer (setHeader/update + setFooter) rather than
+            // rebuilding them; all that leaves Home here is the ticker.
+            host.chrome().clearTicker();
+        }
+        else
+        {
+            host.chrome().clearHeader();
+            host.chrome().clearFooter();
+            host.chrome().clearTicker();
+        }
+        // A top-level screen paints in the work band so the router's slide moves the page; Home and UnitTop
+        // keep their ground in slot 1 (client base layer, outside the 2..98 slide band); Vortex owns its rack.
+        ax::Node* layer = host.slot(3);
+        switch (_kind)
+        {
+        case RouteScreen::Title:
+            s_titleLeaving = false;
+            _ui            = makeTitleUi(_owner);
+            if (_ui != nullptr)
+            {
+                layer->addChild(_ui);
+                _ui->useInputSurface(_owner->_input.get());
+                _owner->_input->setInitialized(true);
+                _owner->_ui = _ui;
+                startTitleBgm();
+            }
+            break;
+        case RouteScreen::Home:
+            _ui = _owner->buildHomeInto(host, _startBgm);
+            if (_ui != nullptr)
+            {
+                _ui->useInputSurface(_owner->_input.get());
+                _owner->_input->setInitialized(true);
+            }
+            if (_ui != nullptr && _showIntro && intro::shouldShow())
+            {
+                UiScene* home = _ui;
+                if (ax::Node* pages = intro::makePages([this, home]() {
+                    intro::markSeen();
+                    _introOpen  = false;
+                    _introPages = nullptr;
+                    if (_allowInput)
+                        setInputEnabled(true);
+                }))
+                {
+                    _introOpen  = true;
+                    _introPages = pages;
+                    home->setInputEnabled(false);
+                    if (UiScene* h = host.chrome().header())
+                        h->setInputEnabled(false);
+                    if (UiScene* f = host.chrome().footer())
+                        f->setInputEnabled(false);
+                    _owner->addChild(pages, 1500);
+                }
+            }
+            break;
+        case RouteScreen::Vortex:
+            _flow = makeVortexFlow([owner = _owner]() { owner->returnFromVortex(); }, [owner = _owner]() {
+                g_battleCaller = "vortex";
+                owner->requestSceneMode("battle");
+            });
+            if (_flow != nullptr)
+            {
+                layer->addChild(_flow);
+                _owner->_vortex = _flow;
+                _owner->_input->setInitialized(false);
+                startVortexBgm();
+            }
+            break;
+        case RouteScreen::UnitTop:
+            buildUnitTop(host);
+            _owner->_input->setInitialized(true);
+            break;
+        }
+    }
+
+    void teardown(UiSlotHost& host) override
+    {
+        // Mid-scrim teardown: the cover goes with the route (the client's change takes the scrim with the
+        // outgoing scene); slot 107 is left empty and the machine resets.
+        _scrim = nullptr;
+        host.clearSlot(107);
+        _scrimPhase   = ScrimPhase::None;
+        _scrimElapsed = 0.0f;
+        _scrimCounter = 0;
+        if (_unitDetailScreen != nullptr && _unitMenuHost != nullptr)
+        {
+            _unitDetailScreen->teardown(*_unitMenuHost);
+            _unitDetailScreen.reset();
+        }
+        if (_unitMenuScreen != nullptr && _unitMenuHost != nullptr)
+        {
+            _unitMenuScreen->teardown(*_unitMenuHost);
+            _unitMenuScreen.reset();
+            _unitMenuHost = nullptr;
+        }
+        if (_unitTopScreen != nullptr)
+        {
+            _unitTopScreen->teardown(host);
+            _unitTopScreen.reset();
+        }
+        if (_kind == RouteScreen::UnitTop && _owner->_unitTop == host.peek(3))
+            _owner->_unitTop = nullptr;
+        if (_introPages != nullptr)
+        {
+            _introPages->removeFromParent();
+            _introPages = nullptr;
+        }
+        if (_kind == RouteScreen::Title && s_titleInfoUi != nullptr)
+        {
+            s_titleInfoUi->removeFromParent();
+            s_titleInfoUi = nullptr;
+        }
+        if (_ui != nullptr)
+        {
+            _ui->removeFromParent();
+            if (_owner->_ui == _ui)
+                _owner->_ui = nullptr;
+            _ui = nullptr;
+        }
+        if (_flow != nullptr)
+        {
+            ax::Node* flow = _flow;
+            _flow          = nullptr;
+            if (_owner->_vortex == flow)
+                _owner->_vortex = nullptr;
+            if (_owner->_unitTop == flow)
+                _owner->_unitTop = nullptr;
+            flow->removeFromParent();
+        }
+        _introOpen        = false;
+        _allowInput       = true;
+        _pendingScrimCut  = false;
+        _pendingMenuOpen  = false;  // a route swap cancels any pending menu open/close with it
+        _menuOpenElapsed  = 0.0f;
+        _pendingMenuClose = false;
+        _menuCloseElapsed = 0.0f;
+    }
+
+    UiSlideFlags slideFlags() const override
+    {
+        switch (_kind)
+        {
+        case RouteScreen::Home:
+            // HomeScene::onSceneVisible 0x1e4b40c writes strh wzr, +0x450: no outgoing work/sub-header slide
+            // (the router's per-slot 20-step fade applies instead).
+            return {false, false};
+        case RouteScreen::UnitTop:
+            // UnitTopScene::onSceneVisible 0x26e77f8 writes 0x101 (+0x450/+0x451): work band from the right
+            // and the sub-header pair from the left, over the static ground.
+            return {true, true};
+        case RouteScreen::Vortex:
+            // GateScene::onSceneVisible 0x2199668 writes 0x101 (+0x450/+0x451).
+            return {true, true};
+        case RouteScreen::Title:
+            return {true, true};
+        }
+        return {true, true};
+    }
+
+    void setInputEnabled(bool on) override
+    {
+        _allowInput          = on;
+        const bool effective = on && !(_kind == RouteScreen::Home && _introOpen);
+        if (_owner->_router != nullptr)
+        {
+            UiChrome& chrome = _owner->_router->host().chrome();
+            if (chrome.header() != nullptr)
+                chrome.header()->setInputEnabled(effective);
+            if (chrome.footer() != nullptr)
+                chrome.footer()->setInputEnabled(effective);
+        }
+        if (_kind == RouteScreen::Home)
+        {
+            if (_ui != nullptr)
+                _ui->setInputEnabled(effective);
+            return;
+        }
+        if (_ui != nullptr)
+            _ui->setInputEnabled(on);
+        if (_unitTopScreen != nullptr)
+            _unitTopScreen->setInputEnabled(effective);
+        if (_unitDetailScreen != nullptr)
+            _unitDetailScreen->setInputEnabled(on);
+        if (_flow != nullptr)
+            setSceneInputRecursive(_flow, on);
+    }
+
+    // The route's one Manage Party builder: build() entry AND the detail-back swap, which rebuilds a FRESH
+    // UnitTop (changeSceneWithSceneID(200) constructs a new scene; the old one died with the menu push).
+    void buildUnitTop(UiSlotHost& host)
+    {
+        int deckNo             = -1;
+        auto slots             = resolveUnitTopSlots(deckNo);
+        _unitTopScreen         = std::make_unique<UnitTopScreen>(std::move(slots), deckNo, unitTopMixAutoVisible());
+        _unitTopScreen->onBack = [owner = _owner]() { owner->returnHomeFromUnitTop(); };
+        _unitTopScreen->build(host);
+        _unitMenuHost                  = &host;
+        _unitTopScreen->onOpenUnitMenu = [this, deckNo](int slot, const UnitView& view, bool leader,
+                                                        layout::LayoutRect standRect) {
+            requestUnitMenu(slot, view, leader, standRect, deckNo);
+        };
+        if (_owner != nullptr)
+            _owner->_unitTop = host.slot(3);
+    }
+
+    // onSelectedUnit 0x26e89d8's filled-slot branch: pushScene(menu, false) arms DelayTime +0x458 = 0.1 s
+    // when zero -- the build waits out the delay in tick(), then the menu appears as a cut (no fade).
+    void requestUnitMenu(int slot, const UnitView& view, bool leader, layout::LayoutRect standRect, int deckNo)
+    {
+        if (_pendingMenuOpen || _pendingMenuClose || _scrimPhase != ScrimPhase::None || _unitMenuScreen != nullptr)
+            return;
+        _menuSlot        = slot;
+        _menuView        = view;
+        _menuLeader      = leader;
+        _menuStandRect   = standRect;
+        _menuDeckNo      = deckNo;
+        _pendingMenuOpen = true;
+        _menuOpenElapsed = 0.0f;
+        playRecoveredSe("unit menu open", "se_system_common_ok_1",
+                        "UnitTopScene::onSelectedUnit 0x26e89d8 -> pushScene 0x1e7b314 -> DelayTime 0.1s "
+                        "-> UnitMenuScene (no fade)");
+    }
+
+    // The delayed build, from tick(): mask slot 9, page slot 10, sub-header 101. The footer does NOT slide
+    // out in this flow (contract item 6): onSceneVisible 0x26a8fcc only disables it (setFooterIsEnable(0)).
+    void buildUnitMenuNow()
+    {
+        if (_unitMenuScreen != nullptr || _unitMenuHost == nullptr || _unitTopScreen == nullptr)
+            return;
+        _unitMenuScreen =
+            std::make_unique<UnitMenuScreen>(_menuSlot, _menuView, _menuLeader, _menuStandRect, _menuDeckNo);
+        _unitMenuScreen->onClose      = [this] { closeUnitMenu(); };
+        _unitMenuScreen->onOpenDetail = [this] { openUnitDetail(); };
+        _unitMenuScreen->build(*_unitMenuHost);
+        _unitTopScreen->setMenuOpen(true);
+        _unitTopScreen->setInputEnabled(false);
+        // setFooterIsEnable(0) -> setEnableFooterButton(false) -> setEnableTouch(false) -> each button
+        // setIsEnable(false) = tint (100,100,100). Grey the six tab rows; the footer stays VISIBLE.
+        if (UiScene* f = _unitMenuHost->chrome().footer())
+        {
+            for (const char* r :
+                 {"footer_home", "footer_unit", "footer_item", "footer_shop", "footer_gacha", "footer_friend"})
+                f->setRowTint(r, 100, 100, 100);
+            f->setInputEnabled(false);
+        }
+    }
+
+    // The delayed pop, from tick(): an immediate unfaded cut back to the paused UnitTop beneath.
+    void finishMenuClose()
+    {
+        if (_unitMenuScreen == nullptr || _unitMenuHost == nullptr)
+            return;
+        _unitMenuScreen->teardown(*_unitMenuHost);
+        _unitMenuScreen.reset();
+        // _unitMenuHost is the RACK pointer (stable for the route's lifetime) and stays: the next open
+        // dereferences it. The _unitMenuScreen == nullptr guard prevents a double teardown.
+        if (_unitTopScreen != nullptr)
+        {
+            // The pop restores the page + sub-header; the footer is NOT slid (onSceneInvisible's
+            // slideInFooter is gated like the slide-out) -- restore the tab tints and the input instead.
+            _unitTopScreen->setMenuOpen(false);
+            _unitTopScreen->setInputEnabled(true);
+        }
+        if (UiScene* f = _unitMenuHost->chrome().footer())
+        {
+            for (const char* r :
+                 {"footer_home", "footer_unit", "footer_item", "footer_shop", "footer_gacha", "footer_friend"})
+                f->setRowTint(r, 255, 255, 255);
+            f->setInputEnabled(true);
+        }
+    }
+
+    // backScene 0x26aa96c: playCancelSe then tail popScene(false, true) 0x1e7b398: DelayTime 0.08 s, no
+    // scrim. The request arrives INSIDE the menu's callback: teardown is DEFERRED to tick() (UB otherwise).
+    void closeUnitMenu()
+    {
+        if (_pendingMenuClose || _scrimPhase != ScrimPhase::None || _unitMenuScreen == nullptr ||
+            _unitMenuHost == nullptr)
+            return;
+        _pendingMenuClose = true;
+        _menuCloseElapsed = 0.0f;
+        // Silence the menu's input for the request->tick window: a second tap must not re-fire the close.
+        _unitMenuScreen->setInputGated(true);
+        playRecoveredSe("unit menu close", "se_system_common_no_1",
+                        "UnitMenuScene::backScene 0x26aa96c -> playCancelSe -> popScene 0x1e7b398 (0.08s)");
+    }
+
+    // touchEnded 0x26a9840 -> changeUnitDetailScene 0x26a9554: +0x399=1 + changeScene(detail, true) --
+    // the 0.2 s scrim crossfade, NOT the per-slot fade. The swap waits for full cover inside the machine.
+    void openUnitDetail()
+    {
+        if (_scrimPhase != ScrimPhase::None || _unitMenuScreen == nullptr || _unitMenuHost == nullptr)
+            return;
+        _scrimToDetail = true;
+        _unitMenuScreen->setInputGated(true);  // the menu sits under the rising scrim; no taps through
+        playRecoveredSe("unit detail open", "se_system_common_ok_1",
+                        "UnitMenuScene::touchEnded 0x26a9840 -> playOkSe -> changeUnitDetailScene 0x26a9554 "
+                        "[0.2s scrim]");
+        if (!beginScrim(scrimWhat()))
+        {
+            // No scrim node: cut, but defer the swap to tick() -- destroying the menu from its own
+            // activate callback is UB (the deferred-close rule).
+            _pendingScrimCut = true;
+            setInputEnabled(false);
+        }
+    }
+
+    // backScene 0x25cc81c -> onTouchHeaderBack 0x25cc990: flowType=0 + topSceneId=200 ->
+    // changeSceneWithSceneID(200, true): a FRESH UnitTop, same 0.2 s scrim. The menu is NOT restored.
+    void closeUnitDetail()
+    {
+        if (_scrimPhase != ScrimPhase::None || _unitDetailScreen == nullptr || _unitMenuHost == nullptr)
+            return;
+        _scrimToDetail = false;
+        playRecoveredSe("unit detail close", "se_system_common_no_1",
+                        "UnitDetailCommonScene::backScene 0x25cc81c -> onTouchHeaderBack 0x25cc990 -> "
+                        "changeSceneWithSceneID(200) [0.2s scrim]");
+        if (!beginScrim(scrimWhat()))
+        {
+            _pendingScrimCut = true;  // deferred like the menu-open fallback
+            setInputEnabled(false);
+        }
+    }
+
+    const char* scrimWhat() const { return _scrimToDetail ? "menu->detail" : "detail->UnitTop"; }
+
+    // The client's scrim (onSceneChange 0x1e79258's +0x399 branch): a full-screen black rect on client
+    // layer 107 at opacity 0, faded to 255 over 0.2 s. False = no node: the caller cuts instead.
+    bool beginScrim(const char* what)
+    {
+        if (_scrimPhase != ScrimPhase::None || _unitMenuHost == nullptr)
+            return false;
+        if (_scrim == nullptr)
+        {
+            auto* layer = ax::LayerColor::create(ax::Color32(0, 0, 0, 255), probeResW(), probeResH());
+            if (layer == nullptr)
+            {
+                printf("UNITROUTE: scrim LayerColor create FAILED (%s) -- cutting without the fade\n", what);
+                fflush(stdout);
+                return false;
+            }
+            layer->setAnchorPoint({0.0f, 0.0f});
+            layer->setPosition({0.0f, 0.0f});
+            layer->setOpacity(0);
+            ax::Node* rack = _unitMenuHost->slot(107);
+            if (rack == nullptr)
+            {
+                layer->removeFromParent();
+                return false;
+            }
+            rack->addChild(layer);
+            _scrim = layer;
+        }
+        _scrim->setOpacity(0);
+        _scrimElapsed = 0.0f;
+        _scrimPhase   = ScrimPhase::In;
+        // Input is gated for the whole scrim window; the fade-out end re-enables the active screen.
+        setInputEnabled(false);
+        printf("UNITROUTE: scrim in 0.2s (%s)\n", what);
+        fflush(stdout);
+        return true;
+    }
+
+    // The swap, under full cover (isChangeScene 0x1e87750 swaps while the cover is opaque).
+    void doScrimSwap()
+    {
+        if (_scrimToDetail)
+        {
+            // menu -> detail: changeUnitDetailScene uses replaceScene -- the UnitMenu scene is DESTROYED
+            // (contract item 8: clearWork removes the UnitTop work layers too).
+            if (_unitDetailScreen == nullptr && _unitMenuScreen != nullptr && _unitMenuHost != nullptr)
+            {
+                _unitDetailScreen         = std::make_unique<UnitDetailScreen>(_menuSlot, _menuView, _menuDeckNo);
+                _unitDetailScreen->onBack = [this] { closeUnitDetail(); };
+                _unitDetailScreen->build(*_unitMenuHost);
+                _unitDetailScreen->setInputEnabled(false);  // the fade-out end re-enables it
+                _unitMenuScreen->teardown(*_unitMenuHost);
+                _unitMenuScreen.reset();
+                // The UnitTop page goes with the replace (clearWork clears its work layers); the pointer is
+                // cleared here and re-set when the detail-back rebuilds a fresh UnitTop.
+                if (_unitTopScreen != nullptr)
+                {
+                    _unitTopScreen->teardown(*_unitMenuHost);
+                    _unitTopScreen.reset();
+                }
+                if (_owner != nullptr)
+                    _owner->_unitTop = nullptr;
+                // The detail's onSceneVisible 0x25d5c0c slides the footer out (contract item 6).
+                _unitMenuHost->chrome().slideOutFooter();
+                if (UiScene* f = _unitMenuHost->chrome().footer())
+                    f->setInputEnabled(false);
+                printf("UNITROUTE: swap done (menu->detail) -- the page is up under full cover\n");
+                fflush(stdout);
+            }
+        }
+        else
+        {
+            // detail -> back: tear the detail down and rebuild a FRESH UnitTop (scene id 200).
+            if (_unitDetailScreen != nullptr && _unitMenuHost != nullptr)
+            {
+                _unitDetailScreen->teardown(*_unitMenuHost);
+                _unitDetailScreen.reset();
+            }
+            if (_unitTopScreen == nullptr && _unitMenuHost != nullptr)
+                buildUnitTop(*_unitMenuHost);
+            printf("UNITROUTE: swap done (detail->UnitTop) -- a fresh Manage Party under full cover\n");
+            fflush(stdout);
+        }
+        // The screen built / switched under the cover stays gated until endScrim() re-enables it.
+        setInputEnabled(false);
+    }
+
+    // The fade-out end: the cover is gone, the active screen takes input again (host convention: no
+    // tap-through), and the machine resets. Slot 107 is left empty.
+    void endScrim()
+    {
+        if (_unitMenuHost != nullptr)
+            _unitMenuHost->clearSlot(107);
+        _scrim        = nullptr;
+        _scrimPhase   = ScrimPhase::None;
+        _scrimElapsed = 0.0f;
+        _scrimCounter = 0;
+        setInputEnabled(true);
+        if (_scrimToDetail)
+        {
+            // The footer stays slid out AND silent (the detail's own state, contract item 6).
+            if (_unitMenuHost != nullptr)
+                if (UiScene* f = _unitMenuHost->chrome().footer())
+                    f->setInputEnabled(false);
+        }
+        printf("UNITROUTE: scrim end -- the page is interactive\n");
+        fflush(stdout);
+    }
+
+    // The deferred halves + the transition steppers, called from MainScene::update every frame (before the
+    // probe's click drive), outside any screen callback; each accumulates kFixedDelta, the probe's step.
+    void tick()
+    {
+        if (_pendingMenuOpen)
+        {
+            _menuOpenElapsed += kFixedDelta;
+            if (_menuOpenElapsed >= kUnitMenuOpenDelay)
+            {
+                _pendingMenuOpen = false;
+                printf("UNITROUTE: menu open delay done (%.3fs) -> build UnitMenu (no fade)\n", kUnitMenuOpenDelay);
+                fflush(stdout);
+                buildUnitMenuNow();
+            }
+            return;
+        }
+        if (_pendingScrimCut)
+        {
+            _pendingScrimCut = false;
+            doScrimSwap();
+            endScrim();
+            return;
+        }
+        if (_pendingMenuClose)
+        {
+            _menuCloseElapsed += kFixedDelta;
+            if (_menuCloseElapsed >= kUnitMenuCloseDelay)
+            {
+                _pendingMenuClose = false;
+                printf("UNITROUTE: menu close delay done (%.3fs) -> pop UnitTop (no fade)\n", kUnitMenuCloseDelay);
+                fflush(stdout);
+                finishMenuClose();
+            }
+            return;
+        }
+        if (_scrimPhase == ScrimPhase::In)
+        {
+            _scrimElapsed += kFixedDelta;
+            const float p = std::min(_scrimElapsed / kUnitScrimFade, 1.0f);
+            if (_scrim != nullptr)
+                _scrim->setOpacity(static_cast<unsigned char>(255.0f * p + 0.5f));
+            if (p < 1.0f)
+                return;
+            if (_scrim != nullptr)
+                _scrim->setOpacity(255);
+            // Full cover: the client's gate counter (+0x55c = 3), one decrement per update after the action
+            // ends -- the swap lands on the 4th update (isChangeScene 0x1e87750).
+            _scrimCounter = 3;
+            _scrimPhase   = ScrimPhase::Countdown;
+            printf("UNITROUTE: scrim cover (%s) -> countdown\n", scrimWhat());
+            fflush(stdout);
+            return;
+        }
+        if (_scrimPhase == ScrimPhase::Countdown)
+        {
+            if (_scrimCounter-- > 0)
+                return;
+            doScrimSwap();
+            _scrimElapsed = 0.0f;
+            _scrimPhase   = ScrimPhase::Out;
+            printf("UNITROUTE: scrim out 0.2s (%s)\n", scrimWhat());
+            fflush(stdout);
+            return;
+        }
+        if (_scrimPhase == ScrimPhase::Out)
+        {
+            _scrimElapsed += kFixedDelta;
+            const float p = std::min(_scrimElapsed / kUnitScrimFade, 1.0f);
+            if (_scrim != nullptr)
+                _scrim->setOpacity(static_cast<unsigned char>(255.0f * (1.0f - p) + 0.5f));
+            if (p >= 1.0f)
+                endScrim();
+        }
+    }
+
+    // The probe's click drive: PROBE_TOUCH "x,y" at frame 12, an optional ";x,y" two frames later (the
+    // pushed menu is open by then). LAYOUT space; the menu takes the click while it is open.
+    void probeTouchStep(int frame)
+    {
+        if (!_probeParsed)
+        {
+            _probeParsed = true;
+            if (const char* pt = std::getenv("PROBE_TOUCH"))
+            {
+                const std::string s(pt);
+                std::size_t p = 0;
+                while (p <= s.size())
+                {
+                    const std::size_t c     = s.find(';', p);
+                    const std::string e     = s.substr(p, c == std::string::npos ? std::string::npos : c - p);
+                    const std::size_t comma = e.find(',');
+                    if (!e.empty() && comma != std::string::npos)
+                        _probeSeq.push_back({(float)std::atof(e.substr(0, comma).c_str()),
+                                             (float)std::atof(e.substr(comma + 1).c_str())});
+                    if (c == std::string::npos)
+                        break;
+                    p = c + 1;
+                }
+                _probeSeqIdx = 0;
+            }
+        }
+        // A scrim transition or a pending open/close delay is in flight: do NOT consume the point; the
+        // frame gate retries it on a later frame, so the probe waits out the delay/fade.
+        if (_scrimPhase != ScrimPhase::None || _pendingMenuOpen || _pendingMenuClose || _pendingScrimCut)
+            return;
+        if (_probeSeqIdx < 0 || _probeSeqIdx >= static_cast<int>(_probeSeq.size()))
+            return;
+        if (frame < 12 + _probeSeqIdx * 2)
+            return;
+        const layout::LayoutPoint tp = _probeSeq[_probeSeqIdx++];
+        std::string took;
+        if (_unitDetailScreen != nullptr && _unitDetailScreen->ui() != nullptr)
+        {
+            UiScene* d = _unitDetailScreen->ui();
+            took       = d->handleTouchAt(tp);
+            d->handlePointerUp(tp);
+        }
+        else if (_unitMenuScreen != nullptr && _unitMenuScreen->ui() != nullptr)
+        {
+            UiScene* m = _unitMenuScreen->ui();
+            took       = m->handleTouchAt(tp);
+            m->handlePointerUp(tp);
+        }
+        else if (_unitTopScreen != nullptr)
+            took = _unitTopScreen->probeClick(tp);
+        printf("PROBE_TOUCH: (%.0f,%.0f) -> %s\n", tp.x, tp.y, took.empty() ? "(nothing consumed it)" : took.c_str());
+        fflush(stdout);
+    }
+};
+
+// The battle screen as a routed rack screen: content fills slot 10 (canvas) + slot 35 (info overlay), so
+// Change slides/fades it like the client's BattleScene instead of replacing the whole MainScene.
+struct MainScene::BattleScreen : public UiScreen
+{
+    MainScene* _owner;
+    bool _built = false;
+
+    explicit BattleScreen(MainScene* owner) : _owner(owner) {}
+
+    const char* debugName() const override { return "battle"; }
+    UiSlideFlags slideFlags() const override { return {}; }  // BattleScene does not set +0x450/+0x451
+
+    void build(UiSlotHost& host) override
+    {
+        _built = true;
+        _owner->buildBattleScreen(host);
+    }
+    void teardown(UiSlotHost& host) override
+    {
+        if (_built)
+        {
+            _built = false;
+            _owner->teardownBattleScreen(host);
+        }
+    }
+    void setInputEnabled(bool on) override { _owner->setBattleInputEnabled(on); }
+};
+
+UiScene* MainScene::buildHomeInto(UiSlotHost& host, bool startBgm)
 {
     // The title fills the client's screen WHITE (`makeTitleUi` sets the clear colour); one host scene would
     // carry it under every later screen, showing through the home's semi-transparent plates and a slot fade.
     Director::getInstance()->setClearColor(Color(0, 0, 0, 1));
-    UiScene* ui = makeHomeUi();
+    // HomeScene::initialize 0x1e49790 calls GameScene::setBaseLayer(this, 0) -> the base layer is the
+    // shared ground on slot 1; redraw it so a prior screen's ground cannot bleed through the plates.
+    drawCommonGround(host, {probeResW(), probeResH()});
+    UiScene* ui = makeHomeUi(host);
     if (!ui)
         return nullptr;
-    addChild(ui, 5);
+    host.slot(3)->addChild(ui);
     _ui = ui;
     // A click that hit NO control rebuilds the screen so the entry animation replays -- host tooling, not
     // the client; the footer's HOME tab is the honest stand-in while home is the only built screen.
     const auto inner = ui->activateHandler();  // copy: setOnActivate overwrites the stored handler
-    ui->setOnActivate([this, ui, inner](const std::string& row) {
+    auto homeHandler = [this, ui, inner](const std::string& row) {
         if (row == kHomeVortexTileHit)
         {
             leaveHomeToVortex(ui);
+            return;
+        }
+        if (row == "footer_unit")
+        {
+            leaveHomeToUnitTop(ui);
             return;
         }
         if (row != "footer_home")
@@ -1220,87 +1937,44 @@ UiScene* MainScene::buildHomeScreen()
                 inner(row);
             return;
         }
-        if (_ui != ui)  // a newer screen is up; this press is not ours to handle
+        if (_ui != ui || _transitioning || (_router && _router->isTransitioning()))
             return;
         ui->setInputEnabled(false);
-        if (buildHomeScreen())  // builds, adds, repoints `_ui`, installs its OWN wrapper
-        {
-            ui->removeFromParent();
+        if (buildHomeScreen())  // routes a fresh home screen, repoints `_ui`, installs its OWN wrapper
             printf("PROBE_HOME: home REBUILT (footer HOME; host affordance for hot comparison)\n");
-        }
         else
         {
             ui->setInputEnabled(true);
             printf("PROBE_HOME: home rebuild FAILED; the old screen stays up\n");
         }
         fflush(stdout);
-    });
+    };
+    ui->setOnActivate(homeHandler);
+    if (host.chrome().header() != nullptr)
+        host.chrome().header()->setOnActivate(homeHandler);
+    if (host.chrome().footer() != nullptr)
+        host.chrome().footer()->setOnActivate(homeHandler);
+    if (startBgm)
+        startHomeBgm();
     return ui;
 }
 
-// The client's scene change: `setFadeIn(bool)` 0x1e3a9c4 and `changeScene(scene, bool)` 0x1e3b44c both pass
-// step **20** to `GameLayer::fadeOut/fadeIn` (0x1f147a8 / 0x1f14910, 0x14 in x3), i.e. 13 updates each way.
-constexpr int kSceneFadeStep = 20;
-
-void MainScene::fadeThroughBlack(const char* tag, std::function<void()> swap)
+UiScene* MainScene::buildHomeScreen()
 {
-    if (_transitioning)
-        return;
-    _transitioning = true;
-#if AX_PROBE_LINE == 3
-    const Color32 blackSheet(0, 0, 0, 255);
-#else
-    const Color4B blackSheet(0, 0, 0, 255);
-#endif
-    auto* sheet = LayerColor::create(blackSheet, probeResW(), probeResH());
-    if (sheet == nullptr)
-    {
-        swap();
-        _transitioning = false;
-        return;
-    }
-    sheet->setAnchorPoint(Vec2(0.0f, 0.0f));
-    sheet->setPosition(Vec2(0.0f, 0.0f));
-    sheet->setOpacity(0);
-    addChild(sheet, 2000);
-    printf("%s: scene change - 20 alpha/update to black, swap, 20/update up (13 updates each way)\n", tag);
-    fflush(stdout);
-    _fadeSheet   = sheet;
-    _fadeSwap    = std::move(swap);
-    _fadeAlpha   = 0;
-    _fadeInPhase = false;
+    routeTo(RouteScreen::Home, false);
+    return _ui;
 }
 
-void MainScene::advanceFade()
+bool MainScene::routeTo(RouteScreen kind, bool animate, bool showIntro, bool startBgm)
 {
-    if (_fadeSheet == nullptr)
-        return;
-    if (!_fadeInPhase)
-    {
-        _fadeAlpha = std::min(255, _fadeAlpha + kSceneFadeStep);
-        _fadeSheet->setOpacity(static_cast<unsigned char>(_fadeAlpha));
-        if (_fadeAlpha >= 255)
-        {
-            if (_fadeSwap)
-                _fadeSwap();
-            _fadeSwap    = {};
-            _fadeInPhase = true;
-        }
-        return;
-    }
-    _fadeAlpha = std::max(0, _fadeAlpha - kSceneFadeStep);
-    _fadeSheet->setOpacity(static_cast<unsigned char>(_fadeAlpha));
-    if (_fadeAlpha <= 0)
-    {
-        _fadeSheet->removeFromParent();
-        _fadeSheet     = nullptr;
-        _transitioning = false;
-    }
+    if (_router == nullptr || _transitioning || _router->isTransitioning())
+        return false;
+    return _router->changeScreenOwned(std::make_unique<RouterScreen>(this, kind, showIntro, startBgm), animate);
 }
 
 void MainScene::leaveHomeToVortex(UiScene* home)
 {
-    if (_transitioning || home == nullptr || home != _ui)
+    if (_transitioning || home == nullptr || home != _ui || (_router && _router->isTransitioning()))
         return;
     // `HomeScene::touchEnded` tag 13: `playOkSe(1)`, then (no unit/item over) `changeSceneWithSceneID(604)`;
     // that loader's `onDownloadEnded` sets 0x259 = 601. SystemSe decode is open, so the Builtin OK cue stands in.
@@ -1309,51 +1983,95 @@ void MainScene::leaveHomeToVortex(UiScene* home)
                     "601 GateScene");
     printf("PROBE_HOME: ROUTE -> GateEntryScene (604) -> GateScene (601) [tag 13; isUnitOver/isItemOver not over]\n");
     fflush(stdout);
-    home->setInputEnabled(false);
-    // The home -> GateScene change is the scene change, and every Director scene op in
-    // `BaseScene::sceneFadeOut` is the per-update alpha fade: keep the black fade.
-    fadeThroughBlack("VORTEX", [this, home]() {
-        if (_ui == home)
-            _ui = nullptr;
-        home->removeFromParent();
-        _vortex = makeVortexFlow([this]() { returnFromVortex(); }, [this]() {
-            g_battleCaller = "vortex";
-            requestSceneMode("battle");
-        });
-        if (_vortex != nullptr)
-            addChild(_vortex, 6);
-        startVortexBgm();
-    });
+    routeTo(RouteScreen::Vortex, true);
+}
+
+// Manage Party's deck slots (addObject 0x26d0668's getObjectWithOrder chain), resolved app-side so the
+// party domain includes no HostData: sorted by dispOrder into slots, leader by memberType.
+static std::vector<UnitTopSlot> resolveUnitTopSlots(int& deckNoOut)
+{
+    std::vector<UnitTopSlot> slots(5);
+    deckNoOut                                = activeDeckNo();
+    const std::vector<PartyDeckMember>& deck = partyDeck();
+    if (deckNoOut < 0 && !deck.empty())
+        deckNoOut = deck.front().deckId;  // the projection emits one (party type, deck) pair; its row names it
+    std::vector<PartyDeckMember> rows;
+    for (const PartyDeckMember& m : deck)
+        if (m.deckId == deckNoOut)
+            rows.push_back(m);
+    std::sort(rows.begin(), rows.end(),
+              [](const PartyDeckMember& a, const PartyDeckMember& b) { return a.dispOrder < b.dispOrder; });
+    for (std::size_t i = 0; i < rows.size() && i < slots.size(); ++i)
+    {
+        UnitTopSlot& s = slots[i];
+        s.filled       = rows[i].unitId > 0;
+        s.leader       = rows[i].memberType == 0;
+        if (s.filled)
+            s.view = unitView(rows[i].unitId);
+    }
+    return slots;
+}
+
+// DefineMst::getValue<int>("UNIT_SYNTHESIZE_ALL_FLG", 0) != 0 (Top setLayout's sixth-button gate).
+static bool unitTopMixAutoVisible()
+{
+    const std::string v = mstDefine("UNIT_SYNTHESIZE_ALL_FLG");
+    return !v.empty() && std::atoi(v.c_str()) != 0;
+}
+
+void MainScene::leaveHomeToUnitTop(UiScene* home)
+{
+    if (_transitioning || home == nullptr || home != _ui || (_router && _router->isTransitioning()))
+        return;
+    // The footer's Units button: `HomeScene::checkTouchFooter` -> object-route change into UnitTopScene
+    // (200) "Manage Party" (divined live with agent-apk; the button SE is the generic cue here).
+    playRecoveredSe("units footer", "se_system_common_ok_1",
+                    "footer_unit -> UnitTopScene (200) Manage Party [object-route change]");
+    printf("PROBE_HOME: ROUTE -> UnitTopScene (200) Manage Party [footer_unit]\n");
+    fflush(stdout);
+    routeTo(RouteScreen::UnitTop, true);
+}
+
+void MainScene::returnHomeFromUnitTop()
+{
+    if (_transitioning || _unitTop == nullptr || (_router && _router->isTransitioning()))
+        return;
+    routeTo(RouteScreen::Home, true);
 }
 
 void MainScene::requestSceneMode(const char* mode)
 {
     if (mode == nullptr || *mode == 0)
         return;
-    g_sceneMode   = mode;
-    g_sceneFadeIn = true;  // the incoming scene's `setFadeIn` half
-    printf(
-        "PROBE: scene mode -> %s (the client's scene change: 20 alpha/update to black, swap, then the new "
-        "scene fades in over 13 updates)\n",
-        mode);
-    fflush(stdout);
-    const std::string next = mode;
-    if (_transitioning)
+    const std::string m(mode);
+    if (m == "battle")
     {
-        // Already mid-change: the swap still has to happen, and the new scene owns its own fade-in.
-        _director->replaceScene(utils::createInstance<MainScene>());
+        if (_router == nullptr || _router->isTransitioning() || _transitioning)
+            return;
+        if (dynamic_cast<BattleScreen*>(_router->currentMutable()) != nullptr)
+            return;
+        if (_input != nullptr)
+            _input->setInitialized(true);
+        _router->setTransition(modeFadeTransition());
+        printf("PROBE: scene mode -> battle (router per-slot fade)\n");
+        fflush(stdout);
+        if (!_router->changeScreenOwned(std::make_unique<BattleScreen>(this), true))
+            printf("PROBE: scene mode -> battle REFUSED (router busy)\n");
         return;
     }
-    fadeThroughBlack("SCENE", [this, next]() {
-        g_sceneMode = next;
-        _director->replaceScene(utils::createInstance<MainScene>());
-    });
+    if (m == "vortex" || m == "nexus")
+    {
+        returnToMissionSelect();
+        return;
+    }
+    printf("PROBE: scene mode -> %s has no routed screen (ignored)\n", mode);
 }
 
 // The result sequence's end: `exitResult` returns to the scene that departed into the battle, carried in
 // `g_battleCaller`; with none recorded, the sanctioned departure is the nexus, loudly.
 void MainScene::returnToMissionSelect()
 {
+    _resultProbeAuto = false;
     std::string mode = g_battleCaller;
     g_battleCaller.clear();
     if (mode.empty())
@@ -1366,30 +2084,31 @@ void MainScene::returnToMissionSelect()
     }
     else
         std::printf("HANDOVER: sequence complete -- back to the calling scene ('%s')\n", mode.c_str());
-    requestSceneMode(mode.c_str());
+    if (_router == nullptr || _router->isTransitioning() || _transitioning)
+        return;
+    if (mode != "vortex" && mode != "nexus")
+        mode = kNexusMode;
+    _router->setTransition(modeFadeTransition());
+    if (_input != nullptr)
+        _input->setInitialized(true);
+    printf("PROBE: scene mode -> %s (router per-slot fade)\n", mode.c_str());
+    fflush(stdout);
+    if (routeTo(RouteScreen::Vortex, true))
+        _pendingResultExitCleanup = true;
+    else
+        printf("HANDOVER: router refused the route to the selector\n");
 }
 
 void MainScene::returnFromVortex()
 {
-    if (_transitioning)
+    if (_transitioning || _vortex == nullptr || (_router && _router->isTransitioning()))
         return;
-    fadeThroughBlack("HOME", [this]() {
-        if (_vortex != nullptr)
-        {
-            _vortex->removeFromParent();
-            _vortex = nullptr;
-        }
-        buildHomeScreen();
-        startHomeBgm();
-    });
+    routeTo(RouteScreen::Home, true, false, true);
 }
 // ---- the authored title's row actions: the faded sheet, OURS (see MainScene.h -- the client's title path
 // has no TransitionFade to match). Two beats: the fade TO black, then the slower fade from black to home.
 static const float kTitleFadeOutSeconds = 0.35f;  // title -> black
 static const float kHomeFadeInSeconds   = 0.70f;  // black -> home (2x, by request)
-// Guards against a double tap starting two sheets. The row can be hit again while the first fade runs.
-static bool s_titleLeaving = false;
-
 void MainScene::titleInstall(UiScene* ui)
 {
     if (!ui)
@@ -1445,32 +2164,12 @@ void MainScene::titleFadeToHome(UiScene* title)
 #else
     const Color4B blackSheet(0, 0, 0, 255);
 #endif
-    // The arrival, in ONE place. It does NOT call `playAdvanceToHome`: that sits inside the 2.x guard and
-    // this path is 3.x. The home is built BEHIND the black sheet, so no un-composited frame shows.
-    UiScene* leaving = title;
-    auto arrive      = [this, leaving]() {
-        if (leaving)
-            leaving->removeFromParent();
-        buildHomeScreen();
-        // The BGM changes here, on the home screen's fade-in -- the moment it is reported starting: the
-        // home now exists and the black sheet is about to fade out over it.
-        startHomeBgm();
-        // The tester build's opening pages: our own content, once per install (the client's tutorial pages are baked
-        // art, so a custom message cannot live in them).
-        UiScene* home = _ui;
-        if (intro::shouldShow())
-            if (ax::Node* pages = intro::makePages([this, home] {
-                intro::markSeen();
-                if (home != nullptr)
-                    home->setInputEnabled(true);
-            }))
-            {
-                // `pushTutoScene` 0x1e89588 adds the page as a CHILD behind a full-screen MASK (`setMask`), so the
-                // scene stays visible and the tap cannot reach it. The host's mask is the screen's input gate.
-                if (home != nullptr)
-                    home->setInputEnabled(false);
-                addChild(pages, 1500);
-            }
+    // The arrival, in ONE place. The home is built BEHIND the black sheet through the router, so no
+    // un-composited frame shows; the intro overlay (when due) is built by the Home screen adapter.
+    (void)title;
+    auto arrive = [this]() {
+        routeTo(RouteScreen::Home, false, /*showIntro=*/true, /*startBgm=*/true);
+        s_titleLeaving = false;
     };
 
     // Covers the whole design and everything on it: the motions sit at z 100/255, so the sheet goes above.
@@ -1611,8 +2310,10 @@ static UiScene* makeTitleUi(MainScene* self)
         if (auto* stamp = ClientText::createLabel(std::string("build ") + __DATE__ + " " + __TIME__, 12,
                                                   ax::Color32(150, 150, 150, 220)))
         {
-            stamp->setAnchorPoint({0.5f, 1.0f});
-            stamp->setPosition({probeResW() * 0.5f, probeResH() - 6.0f});
+            // 6 px below the design's top edge, centred: top-centre anchor at the layout point, flipped by
+            // `placeNodeAnchor`.
+            layout::placeNodeAnchor(stamp, layout::LayoutFrame::root(probeResH()), {probeResW() * 0.5f, 6.0f},
+                                    {0.5f, 1.0f});
             stamp->setLocalZOrder(200);
             self->addChild(stamp, 200);
         }
@@ -1978,8 +2679,7 @@ static float g_probeFrameH = 0.0f;
 // The client sets it from the device; ours stays 1.0. `PROBE_CSF=0` restores, `PROBE_CSF=<v>` forces.
 static void applyContentScaleFactor()
 {
-    auto* rv      = Director::getInstance()->getRenderView();
-    const auto f  = rv->getFrameSize();
+    const auto f  = probeWindowSize();
     const float s = std::min(f.width / g_probeResW, f.height / g_probeResH);
     // DEFAULT 1.0: `Texture2D::getContentSize()` is `pixels / CSF` (Texture2D.cpp:167), so raising it shrinks
     // every sprite (479 -> 263 px at 1.688). The corpus is the SD pack, as the live install is.
@@ -2259,6 +2959,2468 @@ void MainScene::startScript(int event)
         _battleScript->begin();
 }
 
+static constexpr int kBattleContentSlot = 10;  // client wave-battle content band
+static constexpr int kBattleOverlaySlot = 35;  // battle info/menu overlay band
+
+// Per-slot 20-step fade (13 updates each way), the battle entry/exit pair (battle architecture §5).
+static SlotTransition modeFadeTransition()
+{
+    SlotTransition t;
+    t.slideWork      = false;
+    t.slideSubHeader = false;
+    t.fadeStep       = 20;
+    return t;
+}
+
+void MainScene::buildBattleScreen(UiSlotHost& host)
+{
+    _battleMode = true;
+    _partyUnitIds.clear();
+    _enemySprites.clear();
+    _battleItems.clear();
+    _dropResults.clear();
+    _pickedCmd.clear();
+    _pickedSkillId.clear();
+    _battleEntry    = BattleEntry{};
+    _winScriptTried = false;
+    _scriptPageShown.clear();
+    _battleContentUnresolved = false;
+    _battleEndHandled        = false;
+    _waveClearFrames         = -1;
+    _celebrationFrames       = -1;
+    _actionDamage            = 0;
+    _actionElements.clear();
+    _auxSkillId            = 0;
+    _actionAttackType      = 1;
+    _actionAttackTypeKnown = true;
+    _auxActionType         = 0;
+    _auxCasterEnemy        = false;
+    _skillBannerFrames     = 0;
+    _lastTurnDamage        = 0;
+    _lastTurnChain         = 0;
+    _abilitySlot           = 0;
+    _reserveSlot           = 0;
+    _censusEvery           = 0;
+    _censusNext            = 0;
+    _preTurnFixture.clear();
+    _battleUnitScale = 1.7f;
+    _battleCanvasH   = 960.0f;
+    // Portrait design (640x960/1024/1136), like the game and UI probe; policy REPORTED (EXACT_FIT vs SHOW_ALL).
+    const float sBattle = std::min(probeWindowSize().width / probeResW(), probeWindowSize().height / probeResH());
+    printf("BATTLE: window=%.0fx%.0f design=%.0fx%.0f %s (view scale %.3f)\n", probeWindowSize().width,
+           probeWindowSize().height, probeResW(), probeResH(),
+           (sBattle > 0.999f && sBattle < 1.001f) ? "EXACT_FIT" : "SHOW_ALL", sBattle);
+    // Position in the FIXED design space, not `getVisibleSize()`: the scene is not running yet, so the
+    // camera still holds the startup canvas (measured: 1280x720, which pushed the enemy off-screen).
+    const float W = probeResW(), H = probeResH();
+    // The battle rows' OWN space is 960 tall, whatever the design is: the shared layout is authored
+    // once and the family file then offsets it (below). Keep the two apart.
+    constexpr float LH = 960.0f;
+
+    // ---- the battle canvas: the family file's authored `main_canvas` row (`setMainCanvasOffset` 0x1e86b78,
+    // the canvas offset), read from the client's own family choice (`layoutFamilyCsv`).
+    float canvasX = 0, canvasY = 0, canvasW = 640, canvasH = LH;
+    {
+        const std::string family =
+            layoutFamilyCsv(res::dir("cpk_extract/apk/layout/layout/battle") + "/", "layout_battle");
+        if (readMainCanvasRow(family, canvasX, canvasY, canvasW, canvasH))
+            printf("BATTLE: main_canvas %s -> (%.0f,%.0f) %.0fx%.0f\n", family.c_str(), canvasX, canvasY, canvasW,
+                   canvasH);
+        else
+            logx::emit(logx::Cat::Content, logx::Level::Error, "content.missing",
+                       logx::fmt("BATTLE: main_canvas row NOT FOUND in %s -- canvas at (0,0)", family.c_str()),
+                       {{"logical", family}, {"kind", "layout_row"}});
+    }
+    auto* battleCanvas = Node::create();
+    _battleCanvasNode  = battleCanvas;
+    // The row is a TOP-LEFT rect: the canvas node's anchor is bottom-left (0,0), so its layout placement
+    // point is the row's BOTTOM-left corner; `placeNodeAnchor` flips y.
+    layout::placeNodeAnchor(battleCanvas, layout::LayoutFrame::root(H), {canvasX, canvasY + canvasH}, {0.0f, 0.0f});
+    battleCanvas->setCascadeOpacityEnabled(true);
+    host.slot(kBattleContentSlot)->addChild(battleCanvas);
+    printf("BATTLE: canvas at (%.0f,%.0f) in a %.0fx%.0f design\n", battleCanvas->getPositionX(),
+           battleCanvas->getPositionY(), W, H);
+
+    // The theater vs the UI: the shake moves only the FIELD -- background, units, effects -- not the bars or
+    // tiles. `GameUtils::shakeLayer` moves `GameLayer::getLayer(2..5)`; this node is the host's equivalent.
+    auto* battleField = Node::create();
+    battleCanvas->addChild(battleField, 0);
+    _battleFieldNode = battleField;
+    _battleCanvasH   = canvasH;
+
+    // The per-turn result banner: the ordinary `BattleScene::showTurnResult` path -- the DmgRank SS5 motion
+    // is event-only (`getBattleType() == 5`). Field rect `BattleManager::getFieldRect` = (0,0,640,526).
+    {
+        const std::string mokujinDir =
+            res::dir("cpk_extract/en/resources/Ver202_resources/spritestudio/battle_mokujin_animation");
+        const std::string anitxtAtlas =
+            res::path("cpk_extract/en/resources/Ver162_resources_tutorial/image/ui/quest/quest_ext3.plist");
+        _turnResult = BattleTurnResult::create(mokujinDir, anitxtAtlas, BattleTurnResult::Mode::Ordinary);
+        if (_turnResult != nullptr)
+        {
+            _turnResult->setFieldRect(canvasW, 526.0f, canvasH);
+            battleField->addChild(_turnResult, 5);  // the client's composite is on GameLayer, z 5
+        }
+        else
+            printf("BATTLE: the turn-result banner could not be built (see BATTLETURNRESULT above)\n");
+    }
+    // The quest-cleared composite: `initWaveBattleClear` 0x204fe04 -> `addPlayer` 0x20501ac on layer 5.
+    _clearBanner = BattleClearBanner::create(battleField);
+
+    // The enemy's field scale: the recovered dot-mode value (1.7f, `HomeScene::setUnitDot` 0x1e54c44). The
+    // monster art is authored smaller, so the same scale reads correctly smaller.
+    const float us   = (float)std::atof(envStr("PROBE_UNIT_SCALE", "1.7").c_str());
+    _battleUnitScale = us;
+
+    // ---- the handover record, resolved before anything renders: one input, every probe named (BattleInputs.h).
+    // The party's precedence is `resolveParty`'s: probe -> departure loadout -> the save's deck -> the fixture.
+    const int actedSlot = std::atoi(envStr("PROBE_ACTED_SLOT", "0").c_str());
+    _battleInputs       = std::make_unique<BattleInputs>(resolveBattleInputs(actedSlot));
+    _battleInputs->print("BATTLEINPUTS");
+    const std::vector<BattleUnitInput>& party = _battleInputs->units;
+    // The battle's own state, built here from the record -- the client configures a battle before anything
+    // renders (`initializeChild` 0x1aefd94 -> `PlayerParty::entry` 0x1ae5bf4 -> `initializeStatus` 0x1c22a4c).
+    _battleState      = std::make_unique<BattleState>();
+    _lastTurnDamage   = 0;
+    _lastTurnChain    = 0;
+    _battleEndHandled = false;
+    _battleState->buildPlayerParty(*_battleInputs);
+    // The mission's phase chain: `WaveBattleScene` builds the list at initialize and `initWaveBattleParams`
+    // 0x1c3b654 zeroes the counters; this battle is the phase the record selected.
+    _battleWave   = std::make_unique<BattleWave>();
+    _battleScript = std::make_unique<BattleScript>();
+    // `setAiFlg(dispOrder, index, 1)` 0x1beee10 -> `[unit+0xb38 + index*4] = 1`; the walker only decides.
+    _battleScript->setAiFlgHook([this](int dispOrder, int index) {
+        if (_battleState == nullptr)
+            return;
+        BattleUnitState* u = _battleState->enemySlot(dispOrder);
+        if (u == nullptr || index < 0 || index >= static_cast<int>(u->aiFlags.size()))
+        {
+            printf("BATTLESCRIPT: cmd 17 setAiFlg(%d, %d) is out of range -- NOT written\n", dispOrder, index);
+            return;
+        }
+        u->aiFlags[static_cast<std::size_t>(index)] = 1;
+        printf("BATTLESCRIPT: cmd 17 -- enemy dispOrder %d aiFlags[%d] = 1 (the client's `+0xb38` write)\n", dispOrder,
+               index);
+    });
+    const BattleWave::Step waveStart = _battleWave->init(_battleInputs->missionId, _battleInputs->phase);
+    _battleState->setWavePhase(_battleWave->phase());
+    _battleState->setWaveOrder(_battleWave->order());
+    if (waveStart != BattleWave::Step::Battle)
+        printf(
+            "WAVEBATTLE: the walk from phase %d ended in step %d BEFORE a battle (End=%d, Blocked=%d) -- the "
+            "enemy content has nothing to resolve\n",
+            _battleInputs->phase, static_cast<int>(waveStart), static_cast<int>(BattleWave::Step::End),
+            static_cast<int>(BattleWave::Step::Blocked));
+    // Only a BATTLE step re-reads the walk's phase. On End/Blocked `phase()` is past the list (or the refused
+    // row); re-resolving it replaced a valid phase with the default bg and no enemies.
+    if (waveStart == BattleWave::Step::Battle && _battleWave->phase() != _battleInputs->phase)
+    {
+        printf(
+            "WAVEBATTLE: the selected phase %d is a scene -- the first BATTLE is phase %d; the enemy content "
+            "resolves from there\n",
+            _battleInputs->phase, _battleWave->phase());
+        _battleInputs->phase = _battleWave->phase();
+        _battleInputs->battle =
+            resolveBattle(_battleInputs->missionId, _battleInputs->phase, _battleInputs->contentSeed);
+    }
+    // The battle's own touch rule (BattleTouch.h) -- the flick. Created before the UI so `cfg.onPointer` can
+    // capture it; its surface is the unit TILES, registered from the loaded layout (tags 100..105).
+    auto battleTouch = std::make_shared<BattleTouch>();
+    // the per-slot picked skill (0 = none) -- a menu pick records the row's id + reserved command
+    // here, and the action's invocation reads them. Sized before any slot can be picked.
+    _pickedCmd.assign(party.size() + 1, 0);
+    _pickedSkillId.assign(party.size() + 1, 0);
+    std::vector<BattleTouch::Unit> battleUnits;
+    for (std::size_t i = 0; i < party.size(); ++i)
+    {
+        _partyUnitIds.push_back(party[i].masterId);  // slot i+1 -> unit id, for the right flick's menu
+        printf("BATTLE: party %zu id=%d inst=%lld lv=%d name=%s%s · limit burst %d/%d · learned %zu\n", i + 1,
+               party[i].masterId, party[i].instanceId, party[i].level, party[i].name.c_str(),
+               party[i].acted ? " [acted]" : "", party[i].lbId, party[i].lbLevel, party[i].learned.size());
+    }
+
+    // ---- the enemy party: `MissionPhaseMst.BattleGroupID -> BattleGroupMst -> MonsterMst -> MonsterPartsMst`
+    // (`entry` 0x1ae2308), resolved by the record; the art pack stays a probe (a vintage choice, not state).
+    if (_battleState != nullptr)
+        _battleState->buildEnemyParty(*_battleInputs, canvasH);
+    logBattleKind();
+    if (_battleState != nullptr)
+        applyBattleProbes(*_battleState);
+    // `PROBE_AI_CENSUS=1` -- every `F_AI_MST` row through the shipping term evaluator, once, then the run
+    // continues normally. The numbers it prints are the coverage claim, so no doc has to carry one.
+    if (const char* e = std::getenv("PROBE_AI_CENSUS"))
+    {
+        if (*e != '\0' && std::string(e) != "0" && _battleState != nullptr)
+        {
+            printf(
+                "AICENSUS: walking every `F_AI_MST` row through the term evaluator (state: %zu player(s), "
+                "%zu enemy unit(s))\n",
+                _battleState->party().size(), _battleState->enemies().size());
+            battleAiCensus(*_battleState);
+        }
+    }
+    // `PROBE_AI_CENSUS_EVERY=<frames>`: the same walk again as the battle's own state moves (damage, buffs,
+    // flags). Every state it runs in is one the game produced, so a diff between snapshots is evidence.
+    if (const char* e = std::getenv("PROBE_AI_CENSUS_EVERY"))
+    {
+        const int every = std::atoi(e);
+        if (every > 0 && _battleState != nullptr)
+        {
+            _censusEvery = every;
+            _censusNext  = every;
+        }
+    }
+    // `PROBE_LB_ROW=<lbId>,<level>` (viewing only) prints the row the LB ACTION reads -- the base row's
+    // effect/damage tokens with `F_LIMITBURST_LV_MST`'s per-level param and cost overlaid.
+    if (const char* e = std::getenv("PROBE_LB_ROW"))
+    {
+        const std::string spec  = e;
+        const std::size_t comma = spec.find(',');
+        const long long id      = std::atoll(spec.substr(0, comma).c_str());
+        const int lv            = comma == std::string::npos ? 1 : std::atoi(spec.c_str() + comma + 1);
+        const SkillEffectRow r  = limitBurstEffectRow(id, lv);
+        printf(
+            "PROBE_LB_ROW: id %lld level %d found=%s param='%s' cost=%d lbLevel=%d effect='%s' damage='%s'"
+            " | %s\n",
+            id, lv, r.found ? "yes" : "NO", r.paramCsv.c_str(), r.lbCost, r.lbLevel, r.raw.c_str(), r.damageRaw.c_str(),
+            r.why.c_str());
+    }
+    // The configuration record the state was built with (`BattleState`'s identity block), printed with every
+    // extrinsic value's source named. One input: the record above.
+    if (_battleState != nullptr)
+    {
+        _battleState->setup().print("BATTLESETUP");
+        printf(
+            "BATTLESETUP: mission/phase/content-seed <- %s; `BattleState` is a singleton (0x1c3ae9c) whose "
+            "+0xb8/+0x70/+0xf4 block this record mirrors\n",
+            _battleInputs->missionSource.c_str());
+    }
+    // ---- the background: `MissionBattleManager::setBackGround` 0x1af8774 draws the row's `BgImage` as a
+    // top-left plate at y = canvasOffY - 336, then `BattleBgUtil::setBattleBgEffect(spec, z=2, ...)`; PROBE_BG.
+    const std::string bgOverride = envStr("PROBE_BG", "");
+    // The PHASE ROW's bg id (`DYTx1Is3` -> F_BATTLE_BG_MST), not the 100022 fallback: the vortex trial carries
+    // 100741 -> `battle_bg_0074_01.jpg`, and the default row is a different plate.
+    const int phaseBgId     = _battleInputs != nullptr ? _battleInputs->battle.phase.bg : 0;
+    const BattleBgRow bgRow = battleBgRow(phaseBgId);
+    std::string bgPath      = bgOverride;
+    if (bgPath.empty() && bgRow.found)
+        bgPath = resolveBattleBgFile(bgRow.image);
+    const float bgTopY = H + 336.0f - canvasY;  // the client's (canvasOffY − 336), flipped to y-up
+    if (auto* bg = bgPath.empty() ? nullptr : Sprite::create(bgPath))
+    {
+        const Size tex    = bg->getTexture()->getContentSize();
+        const float cropW = std::min(tex.width, W);
+        bg->setTextureRect(Rect((tex.width - cropW) * 0.5f, 0.0f, cropW, tex.height));
+        bg->setAnchorPoint(Vec2(0, 0));
+        bg->setPosition(Vec2(0, bgTopY - bg->getContentSize().height));
+        battleField->addChild(bg, -10);
+        printf("BATTLE: bg plate=%s tex=%.0fx%.0f -> %.0fx%.0f top=%.0f (client y=%+.0f)\n", bgPath.c_str(), tex.width,
+               tex.height, bg->getContentSize().width, bg->getContentSize().height, bgTopY, canvasY - 336.0f);
+        if (bgOverride.empty() && bgRow.found && !bgRow.effectInfo.empty())
+            // The module's anchor is the layer's top edge (world = anchor - texH/2 - yOffset), reproducing
+            // the client's setPosition; z is NEGATIVE so the backdrop sits under the field actors.
+            BattleBg::startLayers("BATTLE", battleField, W, bgTopY, bg->getContentSize().height, bgRow.effectInfo, -9);
+        printf("BATTLE: bg row %lld (phase id %d)%s\n", bgRow.rowId, phaseBgId,
+               bgRow.found ? "" : " -- NOT FOUND, the plate above is the probe/default");
+    }
+    else
+        printf("BATTLE: bg FAILED: %s\n", bgPath.c_str());
+    // The entry's state 1 owns the client's BGM call (`initBattle` 0x1e410c4 -> `playLocalBgm`).
+    _battleEntry.setOnInit([this]() {
+        if (_battleState != nullptr)
+            startBattleBgm(_battleState->setup().battleBgmId);
+    });
+    // `readyBattle` 0x1e3ec50 -> `BattleScriptList::getStartEvent()`: the phase's script, event 1.
+    _battleEntry.setOnReady([this]() { startScript(1); });
+    spawnEnemySprites();
+
+    // PROBE (viewing aids, NOT battle logic): `PROBE_HP=<slot>:<hp>[,...]` seeds the party's current HP and
+    // `PROBE_ENEMY_HP=<hp>` the enemy's; the state is the only place they write.
+    if (_battleState != nullptr && std::getenv("PROBE_HP") != nullptr)
+    {
+        std::istringstream in(std::getenv("PROBE_HP"));
+        std::string item;
+        while (std::getline(in, item, ','))
+        {
+            const std::size_t colon = item.find(':');
+            if (colon == std::string::npos)
+            {
+                printf("PROBE_HP: '%s' is not slot:hp -- ignored\n", item.c_str());
+                continue;
+            }
+            const int slot    = std::atoi(item.substr(0, colon).c_str());
+            const long long v = std::atoll(item.substr(colon + 1).c_str());
+            if (auto* u = _battleState->playerSlot(slot))
+            {
+                u->hp = v;
+                printf("BATTLE: PROBE_HP slot %d -> %lld/%lld\n", slot, u->hp, u->hpMax);
+            }
+            else
+                printf("PROBE_HP: slot %d is out of range -- ignored\n", slot);
+        }
+    }
+    // `PROBE_MP=<slot>:<mp>[,...]` -- the same viewing aid for MP, which is what the ability menu's
+    // `lack_mp` gate reads (`isUseMagic` order 5 compares it against the skill's own cost).
+    if (_battleState != nullptr && std::getenv("PROBE_MP") != nullptr)
+    {
+        std::istringstream in(std::getenv("PROBE_MP"));
+        std::string item;
+        while (std::getline(in, item, ','))
+        {
+            const std::size_t colon = item.find(':');
+            if (colon == std::string::npos)
+            {
+                printf("PROBE_MP: '%s' is not slot:mp -- ignored\n", item.c_str());
+                continue;
+            }
+            const int slot    = std::atoi(item.substr(0, colon).c_str());
+            const long long v = std::atoll(item.substr(colon + 1).c_str());
+            if (auto* u = _battleState->playerSlot(slot))
+            {
+                u->mp = v;
+                printf("BATTLE: PROBE_MP slot %d -> %d/%d\n", slot, u->mp, u->mpMax);
+            }
+            else
+                printf("PROBE_MP: slot %d is out of range -- ignored\n", slot);
+        }
+    }
+    if (_battleState != nullptr && std::getenv("PROBE_ENEMY_HP") != nullptr)
+    {
+        // `PROBE_ENEMY_HP=<hp>[,<slot>]` -- the slot defaults to 1 (the original form). Setting an enemy BELOW
+        // its maximum is what makes a DRAIN observable: the caster heals itself, so its bar has to have room.
+        const std::string spec  = std::getenv("PROBE_ENEMY_HP");
+        const std::size_t comma = spec.find(',');
+        const long long hp      = std::atoll(spec.substr(0, comma).c_str());
+        const int slot          = comma == std::string::npos ? 1 : std::atoi(spec.substr(comma + 1).c_str());
+        if (auto* e = _battleState->enemySlot(slot))
+        {
+            // The MAX travels with the HP: `decHp` caps at `hpMax` (`decHp(long long)` 0x1bd24b0), so writing
+            // hp alone snapped every hit back to the old maximum (`30000 -> 100`, capped at 100).
+            e->hp = hp;
+            if (hp > e->hpMax)
+                e->hpMax = hp;
+            printf("BATTLE: PROBE_ENEMY_HP -> enemy slot %d: %lld/%lld\n", slot, e->hp, e->hpMax);
+        }
+        else
+            printf("PROBE_ENEMY_HP: no enemy state at slot %d to write\n", slot);
+    }
+    // `PROBE_DUMMY=<slot>` -- the client's OWN dummy mechanism: `isDmgRankTarget()` (vtable slot 457,
+    // `DmgRankMonsterUnit` 0x1c321b8) makes `decHp` subtract 0 (0x1bd12c0) while the counters still accrue.
+    if (_battleState != nullptr && std::getenv("PROBE_DUMMY") != nullptr)
+    {
+        const int slot = std::atoi(std::getenv("PROBE_DUMMY"));
+        if (auto* e = _battleState->enemySlot(slot))
+        {
+            e->dmgRankTarget = true;
+            printf(
+                "BATTLE: PROBE_DUMMY -> enemy slot %d '%s' is a DmgRankTarget: HP held, damage counters "
+                "accrue (the client's own 0x1bd12a8 branch)\n",
+                slot, e->name.c_str());
+        }
+        else
+            printf("PROBE_DUMMY: no enemy state at slot %d to mark\n", slot);
+    }
+
+    // The pre-turn phase and the turn machine, observable before either is drivable: the client seeds the
+    // side in `initBattle`, drains the battle-start queues, then turn 1 (`PROBE_PRETURN`, `PROBE_TURN`).
+    if (_battleState != nullptr)
+    {
+        const bool surprise = _battleState->setup().unawares;  // `BattleState+0x85`, the real field
+        const bool verbose  = std::getenv("PROBE_TURN") != nullptr || std::getenv("PROBE_TURN_LIVE") != nullptr ||
+                              std::getenv("PROBE_PRETURN") != nullptr;
+        BattleTurn::seed(
+            *_battleState, surprise,
+            surprise ? "`BattleState+0x85` (`getScenarioBattleUnawaresFlg`) set by PROBE_SURPRISE=1 -- **AUTHORED "
+                       "for this run**: the value was generated server-side and exists in no client artifact "
+                       "(mechanics_research/turn_order_re.md §7.14)"
+                     : "`BattleState+0x85` (`getScenarioBattleUnawaresFlg`) is 0 (PROBE_SURPRISE absent or 0) -- so "
+                       "`setStartTurn` (`setNowTurn(1)`, 0x1b0ae98-a4) is the last word and `nowTurn` stays 1. "
+                       "Named, not concluded: the client's OR also reads the scene's vcall 0x948 and the phase "
+                       "row carries its own `UnawaresFlg` (+0xa4); the host reads neither "
+                       "(state_inventory.md §2.2)",
+            verbose);
+    }
+
+    // `PROBE_PRETURN=1` arms each unit's battle-start queue from the authored fixture and drains it, printing
+    // every value consulted; `BattleStartQueue.h` carries the rules, `PROBE_PRETURN_ARM_ONLY=1` stops at the arm.
+    if (_battleState != nullptr)
+        loadPassiveFixture(*_battleState, envStr("PROBE_PASSIVE_FIXTURE", hostDir() + "/passive_fixture.tsv"));
+    // the AUTHENTIC assignment, separate from the probe's arm -- an enemy whose part carries a
+    // passive set (`MonsterPartsMst` `jmKe42Yg`) gains exactly the passives the tables name.
+    const int authPassives = loadMonsterPassives(*_battleState);
+    if (authPassives > 0)
+        printf("PASSIVE: %d authentic monster passive instance(s) from the parts' own sets\n", authPassives);
+    // The player half: the learned special abilities whose command type is 1, through
+    // `setEquipPassive`'s own route (the equipment/materia share is named in the declaration).
+    const int playerPassives = loadPlayerPassives(*_battleState);
+    if (playerPassives > 0)
+        printf(
+            "PASSIVE: %d player passive instance(s) from the learned, equipment and vision-card routes "
+            "(command type 1)\n",
+            playerPassives);
+    // The equip percents, resolved once (the list is complete at battle start): perA =
+    // `getOneHandOrTwoHandsStatsuUpPer(3, 1)` 0x1c2c058 (list 13); perB = list 69, not modelled, so 0 (0x1c2bab4).
+    if (_battleState != nullptr)
+    {
+        for (int slot = 1; slot <= 8; ++slot)
+        {
+            BattleUnitState* u = _battleState->playerSlot(slot);
+            if (u == nullptr)
+                continue;
+            const int per   = u->passives.equipAtkUpPer(equipForPassive(*u));
+            u->atkEquipPer  = per;
+            u->atkEquipPer2 = 0;
+            if (per != 0)
+                printf(
+                    "BATTLE: unit %d '%s' equip ATK +%d%% on the %lld equipment ATK (the client's list-13 "
+                    "both-hands term, `getBothHandsUpPer`)\n",
+                    u->unitId, u->name.c_str(), per, u->atkEquip);
+            if (u->passives.exist(14))
+                printf(
+                    "BATTLE: unit %d '%s' carries a DUAL-WIELD passive -- `getDualWieldStatusupPer` (list 69) is "
+                    "not modelled, so its equip percent stays 0 and the ATK total is LOW\n",
+                    u->unitId, u->name.c_str());
+        }
+    }
+
+    // `PROBE_FIELD=<fieldID>[,<fieldType>]` -- instantiate a field-effect area from `F_FIELD_EFFECT_MST` through
+    // the same reader the summon-beast and script writers use. ADDED ONCE: a per-frame add resets `restTurn`.
+    static bool fieldParsed = false;
+    if (!fieldParsed && std::getenv("PROBE_FIELD") != nullptr)
+    {
+        fieldParsed   = true;
+        const char* e = std::getenv("PROBE_FIELD");
+        const std::string spec(e);
+        const std::size_t comma = spec.find(',');
+        const int fieldId       = std::atoi(spec.substr(0, comma).c_str());
+        const int fieldType     = comma == std::string::npos ? 0 : std::atoi(spec.c_str() + comma + 1);
+        BattleFieldEffectArea area;
+        std::string why;
+        if (loadFieldEffectRow(fieldId, fieldType, &area, &why))
+        {
+            const BattleFieldEffectArea* added = BattleFieldEffectList::shared().add(area);
+            printf("PROBE_FIELD: fieldID %d (type %d, restTurn %d, %zu proc entr%s) %s\n", fieldId, fieldType,
+                   area.restTurn, area.params.size(), area.params.size() == 1 ? "y" : "ies",
+                   added != nullptr ? "added" : "REFUSED (no proc entries)");
+            for (const BattleFieldEffectParam& p : area.params)
+                printf("PROBE_FIELD:   proc %d, %zu slot(s), slot0 player/enemy = %d/%d\n", p.procId, p.slots.size(),
+                       p.param(0, 0), p.param(0, 1));
+        }
+        else
+            printf("PROBE_FIELD: %s\n", why.c_str());
+    }
+
+    if (_battleState != nullptr && std::getenv("PROBE_PRETURN") != nullptr)
+    {
+        const std::string fixture = envStr("PROBE_PRETURN_FIXTURE", hostDir() + "/passive_fixture.tsv");
+        _preTurnFixture           = fixture;
+        const std::string order   = envStr("PROBE_PRETURN_ORDER", "block");
+        const unsigned seed       = static_cast<unsigned>(std::atoi(envStr("PROBE_PRETURN_SEED", "1").c_str()));
+        if (order != "block" && order != "alternate")
+            printf("TURNQUEUE: PROBE_PRETURN_ORDER='%s' is not block|alternate -- using block\n", order.c_str());
+        const int armed = BattleStartQueue::arm(*_battleState, fixture);
+        if (std::getenv("PROBE_PRETURN_ARM_ONLY") != nullptr)
+            printf(
+                "TURNQUEUE: armed only (%d) -- the drain is SKIPPED so the turn gate has something to "
+                "refuse (PROBE_PRETURN_ARM_ONLY)\n",
+                armed);
+        else
+        {
+            const int fired = BattleStartQueue::run(*_battleState, order != "alternate", seed);
+            printf("TURNQUEUE: %d instance(s) armed, %d fired\n", armed, fired);
+        }
+    }
+
+    // `PROBE_TURN=<n>` walks n turn transitions with the client's own order and gate (`BattleTurn.h`): with
+    // `PROBE_PRETURN` set the walk runs AFTER the drain; without it the gate passes on the empty queue.
+    if (_battleState != nullptr && std::getenv("PROBE_TURN") != nullptr)
+    {
+        const int turns = std::atoi(envStr("PROBE_TURN", "4").c_str());
+        BattleTurn::run(*_battleState, turns > 0 ? turns : 4);
+    }
+
+    // ---- a real Bishamon effect, from the 2x corpus -- OPT-IN: the slice default is a static screen.
+    // `PROBE_EFFECT=<path>` brings back the integration (UI data + EdgeAnime units + the effect in one scene).
+    const std::string efkPath = envStr("PROBE_EFFECT", "");
+    if (!efkPath.empty())
+    {
+        FileUtils::getInstance()->addSearchPath(dirOf(efkPath));
+        FileUtils::getInstance()->addSearchPath(dirOf(efkPath) + "../");  // corpus: sibling effect_resource
+        Effekseer::SetLogger([](Effekseer::LogType t, const std::string& m) {
+            printf("EFK_LOG[%d]: %s\n", (int)t, m.c_str());
+            fflush(stdout);
+        });
+        const int efkV = probeEffectBinaryVersion(efkPath);
+        if (efkV > 0 && efkV > AX_PROBE_EFFECT_MAX_VERSION)
+            printf("BATTLE: effect REFUSED (body %d > ceiling %d)\n", efkV, AX_PROBE_EFFECT_MAX_VERSION);
+        else if (auto effect = efk::Effect::create(efkPath, 1.0f))
+        {
+            _manager = efk::EffectManager::create(Vec2(W, H));
+            _manager->setIsDistortionEnabled(true);
+            _emitter = efk::EffectEmitter::create(_manager);
+            _emitter->setEffect(effect);
+            _emitter->setPlayOnEnter(true);
+            _emitter->setIsLooping(true);
+            // Anchored to the FIRST enemy's own placement: the state's `home` is the value the sprite
+            // stands on, and the invocation record's target side stages targeting out (S-6).
+            const Vec2 enemyAnchor = (_battleState != nullptr && !_battleState->enemies().empty())
+                                         ? _battleState->enemies()[0].home
+                                         : Vec2(0.0f, 0.0f);
+            _emitter->setPosition(enemyAnchor);
+            battleField->addChild(_emitter, 1);
+            printf("BATTLE: effect=%s body=%d OK\n", efkPath.c_str(), efkV);
+        }
+        else
+            printf("BATTLE: effect FAILED: %s\n", efkPath.c_str());
+    }
+    else
+        printf("BATTLE: effect=OFF (static slice; set PROBE_EFFECT=<path> for the integration)\n");
+
+    // ---- battle UI scaffold: the shipped battle layout, on top of the live scene. `layout_battle_common.csv`
+    // is the whole screen (field_area, unit_panel1..6, the footer buttons).
+    if (std::atoi(envStr("PROBE_BATTLE_UI", "1").c_str()))
+    {
+        const std::string LB = res::dir("cpk_extract/apk/layout/layout/battle") + "/";
+        UiLayoutConfig cfg;
+        cfg.tag = "PROBE_BATTLE";
+        // ONLY the shared layout here. The info csv is SCREEN-anchored and gets its own UiScene: its rows are
+        // authored against the screen top, not the offset canvas (mixing them put the plate 140 px low).
+        cfg.csvs      = {res::file(LB, "layout_battle_common.csv")};
+        cfg.fontPath  = ClientText::defaultFontPath();
+        cfg.assetDirs = {
+            res::dir("cpk_extract/en/resources/Ver162_resources_tutorial/image/battle") + "/",
+            res::dir("cpk_extract/common_lang/resources/Ver273_resources_common/image/battle") + "/",
+            res::dir("cpk_extract/en/resources/Ver202_resources/image/battle") + "/",
+        };
+        cfg.atlases = {{"battle.plist", "battle.png"},
+                       {"battle_ext2.plist", "battle_ext2.png"},
+                       {"battle_buff.plist", "battle_buff.png"}};
+        cfg.designH = LH;  // the shared layout's own 960 space; `main_canvas` offsets the canvas node
+        // The shipped layout is a superset of battle states: default view = no dialogue, no
+        // break/raid monster bars (all three monster-bar variants would otherwise stack).
+        cfg.hidden = {
+            // A PC key-hint widget (`battle_pckey_q.png`, at (145,528)): a development/PC-port overlay,
+            // not part of the game's phone UI. the user saw it as a mysterious "Q".
+            "pc_key_icon",
+            // `field_effect_btn`'s CSV frame is the AUTO button, a layout-editor placeholder the client
+            // overwrites in code; hidden here, rebuilt with the field-effects state.
+            "field_effect_btn",
+            // The command wheel's four rows: authored off-canvas, so a static draw never showed them -- the item
+            // menu's tier slide drags `item_btn` (851,385) into view at x=211.
+            "attack_btn",
+            "special_btn",
+            "magic_btn",
+            "item_btn",
+            "talk_window",
+            "talk_name",
+            "talk_msg",
+            "talk_cursor",
+            "talk_thum",
+            "monster_name_base_break",
+            "monster_hp_gage_break",
+            "monster_name_break",
+            "monster_break_gage_back",
+            "monster_break_gage",
+            "monster_break",
+            "monster_name_base_raid",
+            "monster_name_raid",
+            "monster_hp_base_raid",
+            "monster_hp_bar_raid",
+            "monster_hp_gauge_raid",
+            "monster_raid_lv_label",
+            "monster_raid_lv_param",
+            // the unit-tile detail template -- cloned per member by cfg.panels. Two MECHANISMS, not
+            // interchangeable: `hidden` skips the row's build; the PANEL GROUP builds `templateRows` regardless.
+            "unit_thum",
+            "unit_name",
+            "unit_hp_gage",
+            "unit_mp_gage",
+            "unit_limit_gage",
+            "unit_hp_now",
+            "unit_hp_max",
+            "unit_hp_slash",
+            "unit_mp_now",
+            "unit_barrier_gage",
+            // The enemy's status-icon strip: only while the enemy holds buffs. The four `_num` rows have no
+            // frame; an unresolved row with no text paints its own name, a placeholder for "other state".
+            "enemy_buff_disp_atk",
+            "enemy_buff_disp_def",
+            "enemy_buff_disp_int",
+            "enemy_buff_disp_mnd",
+            "enemy_buff_disp_dmg_cut",
+            "enemy_debuff_disp_atk",
+            "enemy_debuff_disp_def",
+            "enemy_debuff_disp_int",
+            "enemy_debuff_disp_mnd",
+            "enemy_debuff_disp_atk_num",
+            "enemy_debuff_disp_def_num",
+            "enemy_debuff_disp_int_num",
+            "enemy_debuff_disp_mnd_num",
+        };
+
+        // The six party members: ONE template tile cloned per member, its icon and name taken from
+        // the resolved party. Nothing here names a unit, an id or a path.
+        PanelGroup g;
+        g.anchor       = "unit_panel1";
+        g.templateRows = {"unit_thum",   "unit_name",   "unit_hp_gage",  "unit_mp_gage", "unit_limit_gage",
+                          "unit_hp_now", "unit_hp_max", "unit_hp_slash", "unit_mp_now",  "unit_barrier_gage"};
+        g.iconRow      = "unit_thum";
+        g.nameRow      = "unit_name";
+        // SIX tiles always (`setUnitPanelNothing` 0x1af4cac draws an absent member's tile too); building only
+        // the filled slots left `unit_panel6` out of `panelRows()`, so the tier slide left it on screen.
+        constexpr std::size_t kBattleSlots = 6;
+        const std::size_t slotCount        = party.size() < kBattleSlots ? kBattleSlots : party.size();
+        for (std::size_t i = 0; i < slotCount; ++i)
+        {
+            PanelMember m;
+            m.panelRow = "unit_panel" + std::to_string(i + 1);
+            if (i >= party.size())
+            {
+                m.empty = true;  // no unit in this slot: the tile and the dim overlay, nothing else
+                g.members.push_back(m);
+                continue;
+            }
+            // The tile's numbers and fills read the BATTLE STATE (no value re-derived here): `max` is the unit's
+            // max AT ITS LEVEL (a lv-10 Lasswell reads 581/581), not the maxLv endpoint; now == max until damage.
+            const auto& st     = _battleState->party()[i];
+            const long long hp = st.hp, hpMax = st.hpMax;
+            const long long mp = st.mp, mpMax = st.mpMax;
+            m.icon  = party[i].dir + "unit_icon_" + std::to_string(party[i].masterId) + ".png";
+            m.name  = party[i].name;
+            m.acted = st.acted;
+            if (hp >= 0 && hpMax > 0)
+            {
+                m.texts["unit_hp_now"]   = std::to_string(hp);
+                m.texts["unit_hp_slash"] = "/";
+                m.texts["unit_hp_max"]   = std::to_string(hpMax);
+                // bar1 = green (bar2 yellow / bar3 red -- the percent bands are not yet read from
+                // `UnitHpBar`; the client's own bands land with the damage work).
+                m.bars.push_back({"unit_hp_gage", "battle_unit_hp_bar1.png", (float)((double)hp / (double)hpMax)});
+            }
+            if (mp >= 0 && mpMax > 0)
+            {
+                m.texts["unit_mp_now"] = std::to_string(mp);
+                m.bars.push_back({"unit_mp_gage", "battle_unit_mp_bar.png", (float)((double)mp / (double)mpMax)});
+            }
+            if (st.lbpMax > 0)
+            {
+                // The LB gauge's runtime fill: `unit_limit_gage` is drawn by the template, and this is its fill --
+                // `battle_unit_limit_bar.png` / the `_full` pair, scaled on X like the HP/MP bars.
+                m.bars.push_back(
+                    {"unit_limit_gage", "battle_unit_limit_bar.png", (float)((double)st.lbp / (double)st.lbpMax)});
+            }
+            g.members.push_back(m);
+        }
+        cfg.panels = {g};
+        // One template row is STATE-owned: the barrier gauge is built per unit and shown only while a barrier is
+        // up (`BattleUnit::getBarrierDurable` / `updateUnitBarrierGage` 0x1b01724). Declared, not hidden by hand.
+        cfg.stateRows["unit_barrier_gage"] =
+            "the barrier pool (BattleUnit::getBarrierDurable / updateUnitBarrierGage 0x1b01724)";
+        // The real `battle_com_reset_btn1/2.png` is absent from the extracted atlas; `battle_com_reload_btn1/2`
+        // is the same family (165x80) and its label is RELOAD, the control the user identified as live.
+        cfg.frameAliases = {{"battle_com_reset_btn1.png", "battle_com_reload_btn1.png"},
+                            {"battle_com_reset_btn2.png", "battle_com_reload_btn2.png"}};
+        // The enemy's name is runtime data; the layout row carries none, so `cfg.texts` replaces the
+        // placeholder as the tile names do. `forceLabel`: the client draws TEXT there; the frame is a placeholder.
+        cfg.forceLabel = {"monster_name"};
+        // The name is runtime data (the client writes it from the monster row). It comes from the battle
+        // state; the literal is only the fallback when the fixture has no row.
+        const std::string enemyName = (_battleState != nullptr && !_battleState->enemies().empty())
+                                          ? _battleState->enemies()[0].name
+                                          : "Dire Rat";
+        cfg.texts                   = {{"monster_name", enemyName}};
+        // The command wheel's rows are authored OFF-CANVAS (`attack_btn` at (974,712), `magic_btn` at (-457,222)),
+        // so a static frame draws none; they are hidden until the wheel's rest geometry is recovered.
+        printf("BATTLE: command wheel off-canvas at rest (client-rotated); bottom bar is on-canvas\n");
+        cfg.buttons = {
+            {"auto_btn", "battle_com_auto_btn1.png", "battle_com_auto_btn2.png"},
+            {"memory_btn", "battle_com_memory_btn1.png", "battle_com_memory_btn2.png"},
+            {"reset_btn", "battle_com_reload_btn1.png", "battle_com_reload_btn2.png"},
+            {"menu_btn", "battle_com_menu_btn1.png", "battle_com_menu_btn2.png"},
+        };
+        // the battle's own activation handler: the four bottom controls ship `_btn1`/`_btn2` pairs, and
+        // this routes the RELEASE (down selects, up fires).
+        cfg.onActivate = [this](const std::string& row) {
+            // 0x1afabbc whole: `+0x548` latch (our down/up matches) and `isScript()` slot 0x968 (NAMED GAP)
+            // gate every press; `setIsEnable(0)` hides the button's own +0x380, so a dark one never gets here.
+            const bool enabled = row == "auto_btn"     ? _footerAutoEnabled
+                                 : row == "memory_btn" ? _footerRepeatEnabled
+                                 : row == "reset_btn"  ? _footerReloadEnabled
+                                                       : true;  // menu_btn has no enable
+            if (!enabled)
+            {
+                printf("BATTLE_ACT: %-10s released while GREY -- ignored (the client's touch node is hidden)\n",
+                       row.c_str());
+                fflush(stdout);
+                return;
+            }
+            // AUTO and REPEAT are the client's own handler bodies (0x1afabbc): auto flips `isAutoBattle()` +
+            // `setAutoBattleFlg`; repeat has TWO handlers (toggle 0x1afadb4 / one-shot 0x1afaf6c).
+            if (row == "auto_btn" || row == "memory_btn")
+            {
+                if (_battleState == nullptr)
+                {
+                    printf("BATTLE_ACT: %s released -- no battle state, nothing toggled\n", row.c_str());
+                    fflush(stdout);
+                    return;
+                }
+                BattleState& st          = *_battleState;
+                const bool repeat        = row == "memory_btn";
+                const bool repeatSetting = battleRepeatSetting();  // `UserConfigInfo+0x114 != 0`
+                // `playOk(true)` -> `AdxPlayer::play(loadSystemSeAcb(), cue 0)`: the SystemSe bank's cue 0 is
+                // `se_system_common_ok_1` (1349 ms, se_hunt.py length-matched) -- every menu OK in the game.
+                playRecoveredSe("battle footer", "se_system_common_ok_1",
+                                "MissionBattleManager::touchEndedChild -> LapisSoundPlayer::playOk(true) -> "
+                                "AdxPlayer::play(System.acb, cue 0)");
+                // `BattleParty::clearPartyAttackTarget()` (party vcall 0x28) -- the host has no party attack
+                // target at all (the attack-only mode is unmodelled), so the call has nothing to clear.
+                printf(
+                    "BATTLE_ACT: %-10s  party->clearPartyAttackTarget() (BattleParty vcall 0x28) has no host "
+                    "equivalent -- no party attack target exists\n",
+                    row.c_str());
+                // `SpriteButton::playAnime()` = `anime(false)` 0x1f32534, a button-TYPE switch over a 0.1 s
+                // scale/colour tween. Our footer controls carry the `_btn1`/`_btn2` pair and no type -- named.
+                printf(
+                    "BATTLE_ACT: %-10s  SpriteButton::playAnime() (anime(false) 0x1f32534) not modelled -- "
+                    "the host button is a plain sprite pair\n",
+                    row.c_str());
+                if (repeat)
+                {
+                    if (repeatSetting || st.autoRepeatBattle())
+                    {
+                        // THE TOGGLE (0x1afadd4..0x1afae18) -- the MODE, only with the setting on (or the
+                        // mode already on, so it can always be switched off).
+                        const bool on = !st.autoRepeatBattle();
+                        st.setIsAutoRepeatBattle(on);
+                        st.setIsUserAutoRepeatBattle(on);
+                        printf(
+                            "BATTLE_ACT: memory_btn released -> REPEAT MODE %s (BattleState+0x12c/+0x12d = "
+                            "%d; the toggle path, `isEnableBattleAutoRepeat()` = %d)\n",
+                            on ? "ON" : "off", on ? 1 : 0, repeatSetting ? 1 : 0);
+                        if (_footerIndicators)
+                            _footerIndicators->updateAutoRepeatButton(st);
+                        applyFooterEnable();
+                    }
+                    else
+                    {
+                        // ONE-SHOT lane: gated on `isStartBattle()` (161) and `+0x401` (167); with either clear
+                        // the press is INERT. `+0x401` is a NAMED GAP, so this can fire where the client would not.
+                        int issued = 0;
+                        if (BattleTurn::inputOpen(st))
+                        {
+                            for (const BattleUnitState& u : st.party())
+                            {
+                                if (!u.alive() || u.acted)
+                                    continue;
+                                if (reloadReserveCmd(/*repeat=*/true, u.slot))
+                                    ++issued;
+                            }
+                        }
+                        if (issued > 0)
+                            refreshPartyTiles();
+                        printf(
+                            "BATTLE_ACT: memory_btn released -> ONE-SHOT REPEAT: %d slot(s) re-issued, NO mode "
+                            "(the `isEnableBattleAutoRepeat()`-off path, `touchEndedChild` 0x1afb4f4: "
+                            "`repeatReserveCmd(i)` per slot; +0x12c untouched = %d)\n",
+                            issued, st.autoRepeatBattle() ? 1 : 0);
+                    }
+                }
+                else
+                {
+                    const bool on = !st.autoBattle();
+                    st.setAutoBattleFlg(on);
+                    st.setUserAutoBattleFlg(on);
+                    printf("BATTLE_ACT: auto_btn   released -> AUTO %s (BattleState+0x64/+0x65 = %d)\n",
+                           on ? "ON" : "off", on ? 1 : 0);
+                    if (_footerIndicators)
+                        _footerIndicators->updateAutoBtn(st);
+                    applyFooterEnable();
+                }
+                fflush(stdout);
+                return;
+            }
+            if (row == "reset_btn")
+            {
+                // `touchEndedChild` 0x84a: `playOk` (170) then `reloadReserveCmd(false,i)` per slot; it QUEUES.
+                playRecoveredSe("battle footer", "se_system_common_ok_1",
+                                "MissionBattleManager::touchEndedChild -> playOk(true) -> SystemSe cue 0");
+                if (_battleState != nullptr)
+                {
+                    int restored = 0;
+                    for (int i = 0; i < (int)_battleState->party().size(); ++i)
+                        if (reloadReserveCmd(/*repeat=*/false, i + 1))
+                            ++restored;
+                    printf(
+                        "BATTLE_ACT: reset_btn released -> RELOAD: %d of %zu slot(s) re-queued from the "
+                        "ORIGINAL command (`reloadReserveCmd(false,i)` per slot; nothing issued)\n",
+                        restored, _battleState->party().size());
+                    fflush(stdout);
+                }
+                return;
+            }
+            // `touchEndedChild` 1000 (MENU): `playOk` (150) then `setPause` + the menu scene (152). Navigation
+            // stays a named gap; the cue is the client's own and is played here.
+            playRecoveredSe("battle footer", "se_system_common_ok_1",
+                            "MissionBattleManager::touchEndedChild -> playOk(true) -> SystemSe cue 0");
+            const char* what =
+                row == "menu_btn" ? "open BattleMenuScene (navigation not wired yet)" : "(unmapped battle row)";
+            printf("BATTLE_ACT: %-10s released -> %s\n", row.c_str(), what);
+            fflush(stdout);
+        };
+        // the battle's own touch rule (BattleTouch.h) -- the recovered flick. The loader's walk runs first;
+        // this sees the same local stream the client does. The TILES are the surface, and the press is CLAIMED.
+        cfg.onPointer = [this, battleTouch](PointerPhase phase, float x, float y) -> bool {
+            // While the item menu is open it owns the screen (the client is in another SCENE,
+            // `BattleItemMenuScene`): the tile rule must not keep firing under it.
+            if ((_itemMenu != nullptr && _itemMenu->isOpen()) || (_abilityMenu != nullptr && _abilityMenu->isOpen()))
+                return false;
+            const BattleTouch::Phase bp = phase == PointerPhase::Down   ? BattleTouch::Phase::Down
+                                          : phase == PointerPhase::Move ? BattleTouch::Phase::Move
+                                                                        : BattleTouch::Phase::Up;
+            battleTouchApply(battleTouch->onPointer(bp, x, y));
+            return bp == BattleTouch::Phase::Down && battleTouch->armedSlot() != 0;
+        };
+        if (auto* ui = UiScene::create(cfg))
+        {
+            // the battle UI's own tier, in ONE container so it can slide as the client's slide layers do
+            // (`slideMenuLayerLeft` 0x1b42f30: -screenWidth, 0, in 0.1 s); the backdrop and info overlay stay put.
+            _uiLayer = ax::Node::create();
+            battleCanvas->addChild(_uiLayer, 5);
+            _uiLayer->addChild(ui, 0);
+            // The skill-name banner: `setSkillNameDisp` 0x1e44e64 -> `setSystemMsg(name, 0, 60, enemy)`. The
+            // `skill_name` row is layout_battle_info.csv's (0,11 640x80); the art is the side's red plate.
+            _skillBanner = ax::Node::create();
+            _skillBanner->setPosition({0.0f, canvasH - 11.0f - 80.0f});
+            battleCanvas->addChild(_skillBanner, 100);
+            _skillBannerArt = ax::Sprite::createWithSpriteFrameName("battle_skill_ally.png");
+            if (_skillBannerArt != nullptr)
+            {
+                _skillBannerArt->setAnchorPoint({0.0f, 0.0f});
+                _skillBanner->addChild(_skillBannerArt, 0);
+            }
+            _skillBannerLabel = ClientText::createLabel("", 23, ax::Color32(255, 255, 255, 255));
+            if (_skillBannerLabel != nullptr)
+            {
+                _skillBannerLabel->setAnchorPoint({0.5f, 0.5f});
+                _skillBannerLabel->setPosition({320.0f, 40.0f});
+                _skillBanner->addChild(_skillBannerLabel, 1);
+            }
+            _skillBanner->setVisible(false);
+            _ui = ui;  // so PROBE_UI_ACT / PROBE_UI_PRESS can drive it headlessly
+            ui->useInputSurface(_input.get(), 0);
+            _input->setInitialized(true);
+            applyFooterEnable();  // the client's own initial enable pass (`updateFooterBtn` runs every frame)
+            // the flick rule's surface is the unit TILE -- tags 100..105 registered by `setUnitPanel`
+            // (0x1af4fa0..0x1af4fb8) from each tile's own LayoutCache rect, so rule and drawn tile cannot disagree.
+            for (std::size_t i = 0; i < party.size(); ++i)
+            {
+                const std::string row = "unit_panel" + std::to_string(i + 1);
+                if (const auto r = ui->resolveRowRect(row, {}))
+                {
+                    // BattleTouch reads battle-canvas-local y-up rects: the layout rect crosses at the boundary.
+                    const ax::Rect sr = layout::toSceneRect(*r, ui->frame());
+                    battleUnits.push_back({(int)(i + 1), sr, party[i].name});
+                    printf("BATTLE: slot %d tile '%s' rect=(%.0f,%.0f %.0fx%.0f) is the touch surface\n", (int)(i + 1),
+                           row.c_str(), sr.origin.x, sr.origin.y, sr.size.width, sr.size.height);
+                }
+                else
+                    printf("BATTLE_TOUCH: tile row '%s' not in the layout -- slot %d has no input\n", row.c_str(),
+                           (int)(i + 1));
+            }
+            battleTouch->setUnits(std::move(battleUnits));
+            // `touchBeganChild` 0x1afa55c arms only a unit where `isActionEnable()` (0x1afa628) holds, so a
+            // dead/erased/ineligible unit has no slide at all -- the client's own gate, not a UI convenience.
+            battleTouch->setArmGate([this](int slot) {
+                if (_battleState == nullptr)
+                    return false;
+                const BattleUnitState* u = _battleState->playerSlot(slot);
+                if (u == nullptr)
+                    return false;
+                // `touchBeganChild` 0x1afa55c needs the dim overlay (`getUnitSprite(1,pos)`) INVISIBLE.
+                return !tileShouldDim(*u);
+            });
+            printf(
+                "BATTLE_TOUCH: rule armed with %zu tile(s) -- tap: nothing; hold 400 ms: flick navi; "
+                "flick >= 80 px: up attack / down guard / right ability / left item; a dark/uneligible "
+                "unit does not ARM (isActionEnable 0x1afa628)\n",
+                battleTouch->unitCount());
+            _battleTouch = battleTouch;
+            // the per-unit action icons: the client clones the layout's `cmd_baloon`/`cmd_mini` pair onto
+            // every unit; the rows are a POSITION TEMPLATE for slot 1, read then hidden (0x1af6330..0x1af63bc).
+            const auto balloonR     = ui->resolveRowRect("cmd_baloon", {});
+            const auto panel1R      = ui->resolveRowRect("unit_panel1", {});
+            const auto miniR        = ui->resolveRowRect("cmd_mini", {});
+            const bool haveTemplate = balloonR && panel1R && miniR;
+            if (haveTemplate)
+            {
+                // BattleActionIcons is a battle widget: y-up offsets and tile rects, converted at the boundary.
+                const ax::Vec2 balloonBottom = layout::toScenePoint(balloonR->bottomLeft(), ui->frame());
+                const ax::Vec2 panel1Bottom  = layout::toScenePoint(panel1R->bottomLeft(), ui->frame());
+                const ax::Vec2 off(balloonBottom.x - panel1Bottom.x, balloonBottom.y - panel1Bottom.y);
+                // The SS5 change layer's template is the ICON row and its position is a POINT -- the row's
+                // top-left in the y-down space, so the y term uses `cmd_mini`'s TOP (0x1b03038..0x1b030b8).
+                const ax::Vec2 miniTop = layout::toScenePoint(miniR->topLeft(), ui->frame());
+                const ax::Vec2 offMini(miniTop.x - panel1Bottom.x, miniTop.y - panel1Bottom.y);
+                ui->setRowVisible("cmd_baloon", false);
+                ui->setRowVisible("cmd_mini", false);
+                _actionIcons = BattleActionIcons::create();
+                if (_actionIcons)
+                {
+                    // Only the slots that HOLD a unit: `setUnitPanel` 0x1af5150 tests `PlayerUnit*` and a null
+                    // one branches to 0x1af6e20 (the epilogue), skipping the icon block at 0x1af6300 outright.
+                    std::vector<ax::Rect> tiles;
+                    for (std::size_t s = 0; s < party.size(); ++s)
+                        if (const auto tr = ui->resolveRowRect("unit_panel" + std::to_string(s + 1), {}))
+                            tiles.push_back(layout::toSceneRect(*tr, ui->frame()));
+                    battleCanvas->addChild(_actionIcons, 8);
+                    _actionIcons->layout(tiles, off, offMini);
+                    printf(
+                        "ACTIONICONS: template offset (%.0f,%.0f) from cmd_baloon - unit_panel1; "
+                        "SS5 layer offset (%.0f,%.0f) from cmd_mini(top) - unit_panel1\n",
+                        off.x, off.y, offMini.x, offMini.y);
+                }
+            }
+            else
+                printf("ACTIONICONS: 'cmd_baloon'/'unit_panel1' not in the layout -- no per-unit icons\n");
+            // the flick navi, built after the UI's atlases (`battle_ext2.plist` / `battle.plist`) and hidden
+            // until a 400 ms hold. z 20 is above the UI (the client adds it at layer 0x16 = 22).
+            _flickNavi = BattleFlickNavi::create();
+            if (_flickNavi)
+                battleCanvas->addChild(_flickNavi, 20);
+
+            // The footer's on-indicators: `initializeChild` 0x1aefd94 adds two SpriteStudio players over
+            // the buttons at layer 0x16, the auto one nudged 2 px left (literal, 0x1af1558), at the row's TOP-left.
+            const auto autoR   = ui->resolveRowRect("auto_btn", {});
+            const auto memoryR = ui->resolveRowRect("memory_btn", {});
+            if (autoR && memoryR)
+            {
+                _footerIndicators = BattleFooterIndicators::create();
+                if (_footerIndicators != nullptr)
+                {
+                    battleCanvas->addChild(_footerIndicators, 21);  // the client's layer 0x16 = 22; 21 keeps it
+                                                                    // under the flick navi and over the UI
+                    const ax::Vec2 autoAt   = layout::toScenePoint({autoR->x - 2.0f, autoR->y}, ui->frame());
+                    const ax::Vec2 repeatAt = layout::toScenePoint(memoryR->topLeft(), ui->frame());
+                    const int n             = _footerIndicators->layout(autoAt, repeatAt);
+                    printf(
+                        "FOOTER: %d of 2 on-indicators laid out -- auto at (%.0f,%.0f) = auto_btn.x-2 its top, "
+                        "repeat at (%.0f,%.0f) = memory_btn.x its top (MissionBattleManager::initializeChild "
+                        "0x1af14e8/0x1af15b4)\n",
+                        n, autoAt.x, autoAt.y, repeatAt.x, repeatAt.y);
+                }
+            }
+            else
+                printf("FOOTER: auto_btn/memory_btn are not in the layout -- no on-indicators are possible\n");
+        }
+
+        // the LEFT flick's item menu: its own UiScene on `layout_battle_item_menu.csv`, closed one screen
+        // width right and slid in by `slideInItemMenuLayer`; `ITEM_NOTHING` when empty. The RIGHT flick mirrors it.
+        _abilityMenu = BattleAbilityMenu::create(W);
+        if (_abilityMenu)
+        {
+            battleCanvas->addChild(_abilityMenu, 31);
+            if (auto* menuUi = _abilityMenu->uiScene())
+                menuUi->useInputSurface(_input.get(), 31);
+            _abilityMenu->setOnClosed([this]() { battleSlideTier(-1.0f); });
+            // The pick path: a row's kind carries the reserved command (LB 6 / magic 2 / special 3) and
+            // `changeReadyAnime`'s pose. The slot comes from the MENU; an unusable row is refused at the tap.
+            _abilityMenu->setOnPick([this](int slot, int reserveCmd, int skillId, const std::string& name) {
+                _abilitySlot = slot;  // the menu's own unit, so the record below cannot drift
+                printf("BATTLE_TOUCH: ability '%s' (id %d) picked for slot %d -> reserved command %d\n", name.c_str(),
+                       skillId, slot, reserveCmd);
+                // record the row's own id for the action's invocation. The LB row carries id 0
+                // by design -- its record is the unit's `F_LIMITBURST_MST` row, read at issue time.
+                if (_abilitySlot >= 1 && static_cast<std::size_t>(_abilitySlot) < _pickedSkillId.size())
+                {
+                    _pickedSkillId[static_cast<std::size_t>(_abilitySlot)] = skillId;
+                    _pickedCmd[static_cast<std::size_t>(_abilitySlot)]     = reserveCmd;
+                }
+                // The unit this pick belongs to, captured HERE because the reserve response runs later (at the
+                // screen's return) and `_abilitySlot` is the live "which menu is open".
+                _reserveSlot = _abilitySlot;
+                // NOT the icon/pop/halo/SE or the pose HERE: in the client those are the RESERVE's response, not
+                // the row press's (only `playOk` and the flash). `setOnCommit` runs the change on return.
+                printf(
+                    "BATTLE_TOUCH: slot %d pick recorded -- the icon/pop/halo/cue-86 + pose run on the "
+                    "commit (the screen's return)\n",
+                    _abilitySlot);
+            });
+            // The reserve response, at the client's own moment: the icon change + field pop + SS5 halo + cue 86
+            // (`changeReserveCmdIcon` 0x1b02e48) and the charging pose (`changeReadyAnime` 0x1bba56c).
+            _abilityMenu->setOnCommit([this](int slot, int reserveCmd, int skillId) {
+                _reserveSlot = slot;
+                printf(
+                    "BATTLE: reserve response for slot %d -- command %d (skill %d): icon + pop + halo + "
+                    "cue 86 + the pose (client changeReserveCmdIcon 0x1b02e48, at the target confirm)\n",
+                    slot, reserveCmd, skillId);
+                runAction(Sequence::create(DelayTime::create(kTierSlide), CallFunc::create([this, slot, reserveCmd]() {
+                    if (_actionIcons)
+                        _actionIcons->setCommand(slot, reserveCmd);
+                    if (_battleActors)
+                        _battleActors->playReady(slot, reserveCmd);
+                }),
+                                           nullptr));
+            });
+            printf("ABILITYMENU: ready -- a RIGHT flick opens it (z 31, closed at x=%.0f)\n", -W);
+        }
+        _itemMenu = BattleItemMenu::create(W, _battleInputs ? _battleInputs->bag : std::vector<BattleItemInput>{});
+        if (_itemMenu)
+        {
+            _battleW = W;
+            battleCanvas->addChild(_itemMenu, 30);
+            if (auto* menuUi = _itemMenu->uiScene())
+                menuUi->useInputSurface(_input.get(), 30);
+            _itemMenu->setOnClosed([this]() { battleSlideTier(1.0f); });
+            printf("ITEMMENU: ready -- a LEFT flick opens it (z 30, closed at x=%.0f)\n", W);
+        }
+
+        // `layout_battle_info.csv` is a SCREEN-anchored overlay: its rows are authored against the screen top
+        // (the `info_canvas` region), NOT the `main_canvas` canvas, so it needs its own UiScene at design height.
+        UiLayoutConfig info;
+        info.tag       = "PROBE_BATTLE_INFO";
+        info.csvs      = {res::file(LB, "layout_battle_info.csv")};
+        info.fontPath  = cfg.fontPath;
+        info.assetDirs = cfg.assetDirs;
+        info.atlases   = cfg.atlases;
+        info.designH   = H;
+        info.hidden    = {// Transient: it pops in with a skill message and pops out; the default state has no message.
+                          "skill_name",  "talk_window", "talk_name",  "talk_msg",
+                          "talk_cursor", "talk_thum",   "pause_base", "pause_label"};
+        if (auto* infoUi = UiScene::create(info))
+        {
+            _battleInfoUi = infoUi;
+            host.slot(kBattleOverlaySlot)->addChild(infoUi);
+            infoUi->useInputSurface(_input.get(), -1);
+        }
+    }
+
+    // ---- party formation: the six `unit_dot1..6` rows ARE the field anchors:
+    // feet at the dot rect's bottom-centre, scale 1.7 (`setUnitDot` 0x1e54c44).
+    const float fscale = (float)std::atof(envStr("PROBE_FORMATION_SCALE", "1.7").c_str());
+    std::vector<ax::Vec2> fieldFeet;  // the field anchor per slot, for the cued-change icon pop
+    // The field unit per slot, kept for the animation bridge (BattleActors): the flick and the ability
+    // pick need the pointer, and the loop below used to drop it on the floor.
+    std::vector<std::pair<int, EdgeAnimePlayer*>> fieldUnitPtrs;
+    for (std::size_t i = 0; i < party.size(); ++i)
+    {
+        auto* u = EdgeAnimePlayer::create(party[i].masterId, envStr("PROBE_UNIT_ACTION", "idle"), party[i].dir);
+        if (!u)
+            continue;
+        fieldUnitPtrs.push_back({(int)(i + 1), u});
+        const std::string key                     = "unit_dot" + std::to_string(i + 1);
+        const std::optional<layout::LayoutRect> r = _ui ? _ui->resolveRowRect(key, {}) : std::nullopt;
+        const bool have                           = r.has_value();
+        const float px                            = have ? r->x + r->w * 0.5f : W * 0.5f;
+        // The feet sit at the row's LAYOUT bottom edge; the field is battle-canvas space (y-up), so the corner
+        // crosses through `toScenePoint` against the UI's own frame.
+        const float py = have ? layout::toScenePoint(r->bottomLeft(), _ui->frame()).y : H * 0.38f;
+        // NO mirror: the atlas is authored FACING LEFT (verified on `unit_anime_100000202.png`) and the party
+        // stands on the right, so the art's own direction is the game's; a negative-x scale mirrored it again.
+        u->setScale(fscale);
+        u->setPosition(Vec2(px, py));
+        battleField->addChild(u, 0);
+        // the cued-change pop's anchor is the unit's CENTRE, half-height from the ACTIVE cgs's geometry:
+        // `getAnimeHeight` 0x1ba99d0 = `EdgeAnime::getSize(1)`, the union bbox; sampled once, as the client does.
+        const ax::Vec2 body = u->animeSize();
+        fieldFeet.push_back(ax::Vec2(px, py + body.y * 0.5f));
+        printf("BATTLE: slot %d cgs size = %.0fx%.0f (sampled once) -> pop anchor (%.0f,%.0f)\n", (int)(i + 1), body.x,
+               body.y, px, py + body.y * 0.5f);
+        printf("BATTLE: slot %d -> %s at (%.0f,%.0f)%s\n", (int)(i + 1), key.c_str(), px, py,
+               have ? "" : " [no layout row -- fallback]");
+    }
+    // now that the party stands on the field, hand the action icons their per-slot field anchors --
+    // the cued-change icon pop is placed over the UNIT (the client's `getUnitSprite` + 5x->1x shrink).
+    if (_actionIcons)
+        _actionIcons->setUnitAnchors(fieldFeet);
+
+    // ---- the enemy's HP bar: built in code by `createEnemyHpBar` 0x1b02284 from the `monster_hp_gage` row
+    // (its caller 0x1af96c4 reads getX/getY + (15,8)); a UI node on GameLayer 14, which the shake does not move.
+    if (_ui != nullptr)
+    {
+        if (const auto gauge = _ui->resolveRowRect("monster_hp_gage", {}))
+        {
+            // BattleHpBar is a battle widget: y-up rect, converted at the boundary.
+            _enemyHpBar = BattleHpBar::create(layout::toSceneRect(*gauge, _ui->frame()));
+            if (_enemyHpBar != nullptr)
+            {
+                battleCanvas->addChild(_enemyHpBar, 6);
+                if (const BattleUnitState* e = _battleState ? _battleState->enemySlot(1) : nullptr)
+                {
+                    const float frac = e->hpMax > 0 ? (float)e->hp / (float)e->hpMax : 0.0f;
+                    static_cast<BattleHpBar*>(_enemyHpBar)->setPercent(frac, false);
+                    printf("BATTLEHPBAR: enemy slot 1 %lld/%lld -> fill %.3f\n", e->hp, e->hpMax, frac);
+                }
+            }
+        }
+        else
+            printf("BATTLEHPBAR: the layout has no `monster_hp_gage` row -- the enemy HP bar is not built\n");
+    }
+    // The field actors: the tile input's animation bridge, given the field units this build just made. The
+    // client side is `BattleCharacter` over an `EdgeAnime`; `BattleActors.h` has the mapping and the staged rule.
+    _battleActors = std::make_unique<BattleActors>();
+    for (const auto& entry : fieldUnitPtrs)
+        _battleActors->addActor(entry.first, entry.second, party[(std::size_t)entry.first - 1].name,
+                                party[(std::size_t)entry.first - 1].masterId);
+    // The dash's reference: every enemy actor built earlier in this branch is registered, so an issued action
+    // has a destination (`getAttackMovePosition`); `firstTarget()` skips the dead.
+    for (const auto& [slot, sprite] : _enemySprites)
+    {
+        // The move data comes from the STATE -- the one home the parts row's columns reach.
+        const BattleUnitState* es = _battleState ? _battleState->enemySlot(slot) : nullptr;
+        _battleActors->addTarget(slot, sprite, es && !es->name.empty() ? es->name.c_str() : "enemy",
+                                 es ? es->attackMoveType : 1, es ? es->moveSpeed : 0,
+                                 es ? es->moveOffset : std::string());
+    }
+    printf("BATTLEACTOR: %zu field unit(s) registered -- attack flicks and ability picks drive their CGS\n",
+           _battleActors->count());
+    // The client's death SEs (0x2f/0x30 on the enemy fade, 103 on the boss-dead flash).
+    _battleActors->setSoundHook(
+        [this](const char* cue, const char* chain) { playRecoveredSe("battle death", cue, chain); });
+    // The boss-dead screen flash: the converted `battle_boss_dead_bg.efkefc` on the full field rect.
+    _battleActors->setEffectHook([this](const std::string& stem, const char* tag) {
+        if (_battleEffects != nullptr)
+            _battleEffects->playStemOnField(stem, tag);
+    });
+    // The client's state 0x30 waits the effect's own end (`BishamonData::getEndFlg()` 0x1e3e4d4); the flash
+    // reports its end so the host never has to guess a duration. No flash -> ended, so it cannot stall.
+    _battleActors->setEffectEndedHook(
+        [this] { return _battleEffects == nullptr || _battleEffects->bossDeadEffectEnded(); });
+
+    // The skill-effect layer and its first consumer -- Rain's LB: the callback fires when the ISSUED action's
+    // CGS starts; the walk is the client's (`F_LIMITBURST_MST` `5A8SmwyC` -> group -> segments -> `F_EFFECT_MST`).
+    _battleEffects = std::make_unique<BattleEffects>();
+    _battleEffects->setCanvas(battleField);  // the SHAKE offsets this node: the theater, not the UI
+    _battleEffects->setDesignSize(W, H);
+    // Placement 2's rects: the client's switch uses the TARGET side's half of `BattleManager::getFieldRect`
+    // (`getPlayerFieldRect`/`getEnemyFieldRect`); the layout's `field_area` is that base, and the enemy is left.
+    if (_ui != nullptr)
+    {
+        if (const auto fr = _ui->resolveRowRect("field_area", {}))
+        {
+            // The client's field rect is NOT the row: `initializeChild` 0x1af20e4 stores `Rect(0, 0, w, y + h)`
+            // from the y-down row -- scene origin = the row's layout bottom, height = `y + h`; halves split on x.
+            const ax::Vec2 origin = layout::toScenePoint({0.0f, fr->y + fr->h}, _ui->frame());
+            const ax::Rect full(origin.x, origin.y, fr->w, fr->y + fr->h);
+            ax::Rect enemyUnit;
+            const float fullMidX = full.origin.x + full.size.width * 0.5f;
+            const bool enemyLeft = _battleActors != nullptr && _battleActors->targetRect(1, true, enemyUnit) &&
+                                   (enemyUnit.origin.x + enemyUnit.size.width * 0.5f) < fullMidX;
+            const float halfW    = full.size.width * 0.5f;
+            const ax::Rect enemy(enemyLeft ? full.origin.x : full.origin.x + halfW, full.origin.y, halfW,
+                                 full.size.height);
+            const ax::Rect ally(enemyLeft ? full.origin.x + halfW : full.origin.x, full.origin.y, halfW,
+                                full.size.height);
+            _battleEffects->setFieldRects(full, enemy, ally);
+            printf("BATTLEFX: the target (enemy) is on the layout's %s half\n", enemyLeft ? "LEFT" : "RIGHT");
+        }
+        else
+            printf(
+                "BATTLEFX: the battle layout has no resolvable `field_area` row -- placement-2 effects stay "
+                "skipped\n");
+    }
+
+    // The views' bridges, wired HERE because they need the actors: `BattleTurn` announces, the actors own
+    // positions and the pipeline. The gate is `checkTurn`'s pending-VFX/damage term (0x1bab314's repair).
+    if (_battleActors)
+    {
+        BattleTurn::setActionGate([this](int side) { return _battleActors->actionsSettled(side); });
+        // The pin: a dead enemy stands while hits are still scheduled for it (operator-observed).
+        BattleActors::PendingForFn pin = [this](bool enemy, int slot) {
+            return _battleEffects ? _battleEffects->pendingHitsFor(enemy, slot) : 0;
+        };
+        _battleActors->setPendingHitsFor(std::move(pin));
+        // The ordinary per-turn banner at the player turn's end: `exitTurn(2)` tail-calls `showTurnResult(0,0)`,
+        // and the chain count is 0 until the chain model lands, so the damage-only banner shows.
+        BattleTurn::setTurnResultHook([this]() {
+            if (_battleState == nullptr)
+                return;
+            // Preserve the last turn's result for the battle-end path; the per-turn show resets the accumulator
+            // immediately after (the client's ArchieveTurnMaxResultInfo is the battle-end source).
+            _lastTurnDamage = _battleState->turnDamage();
+            _lastTurnChain  = 0;
+            if (_turnResult != nullptr && _lastTurnDamage > 0)
+                _turnResult->show(_lastTurnDamage, _lastTurnChain);
+            _battleState->resetTurnDamage();
+        });
+        BattleTurn::setTurnInit([this](int side) {
+            if (_battleActors)
+                _battleActors->turnInit(side);
+            // `initTurn` also clears the per-turn command state, so the DIMMED tiles un-dim here -- the
+            // client's own reset point (`MissionBattleManager::updateUnitPanel(bool)` runs after it).
+            refreshPartyTiles();
+        });
+        // The end gates: `isBattleEnd` 0x1b0ac7c reads the playing-VFX count (`BishamonDataList::getCount(true)`),
+        // the damage count (`DamageList::getCount()`) and the live item count (`BattleItemList::getCount()`).
+        BattleTurn::CountFn vfx, dmg;
+        if (_battleEffects)
+        {
+            vfx = [this] { return _battleEffects->pendingEffectCount(); };
+            dmg = [this] { return _battleEffects->pendingHitCount(); };
+        }
+        BattleTurn::setPendingGates(std::move(vfx), std::move(dmg), [this] {
+            int live = 0;
+            for (const BattleChest* box : _battleItems)
+                if (box != nullptr && box->isEnable())
+                    ++live;
+            return live;
+        });
+        // The AI's decision, ISSUED: `skill` 3, `attack` 0, `guard` 1. An enemy guard is NOT an AI action --
+        // `F_AI_MST` has no `guard`; it is the fallback `setDefaultAction` 0x1bf4238 (AT 1 when it cannot attack).
+        BattleTurn::setEnemyIssue([this](int enemySlot, const std::string& action, long long skillId, int targetSlot) {
+            if (!_battleActors)
+                return false;
+            // `getActiveBattleStartAbility()` (vcall `+0x1530`) collapses `MonsterUnit::getActionWait` to 1.
+            bool startAbility = false;
+            for (const BattleUnitState& e : _battleState->enemies())
+                if (e.slot == enemySlot)
+                    startAbility = e.battleStartActive;
+            if (action == "attack")
+                return _battleActors->issueEnemy(enemySlot, 0, targetSlot, 0, startAbility);
+            if (action == "skill")
+                return _battleActors->issueEnemy(enemySlot, 3, targetSlot, skillId, startAbility);
+            else if (action == "guard")
+            {
+                // `BattleUnit+0x3ad` on the enemy side: the AI's guard is its `initAction`.
+                for (BattleUnitState& e : _battleState->enemiesRef())
+                    if (e.slot == enemySlot)
+                        e.guarding = true;
+                return _battleActors->issueEnemy(enemySlot, 1, targetSlot, 0, startAbility);
+            }
+            else
+                printf(
+                    "TURN:   the AI chose `%s` -- no actor path for it (the client's states 9/10 are the "
+                    "unit's own wait/turn-end; the host's actors have no such action)\n",
+                    action.c_str());
+            return false;  // no actor path for this action name: the caller must not wait on a pipeline
+        });
+        printf(
+            "TURN: view bridges wired -- the action-pipeline gate (`actionsSettled`) and the turn-init "
+            "repair (`checkPosition` 0x1bab314)\n");
+    }
+    _battleEffects->prepare();  // load the chosen runtime now, not on the first LB
+    // The A/B viewer's two buttons (D-11, dev only): one subject, one spawn point, one clock. OFF BY DEFAULT --
+    // a dev instrument must be asked for; it defaulted to "1" once and then sat on every battle screen.
+    if (std::atoi(envStr("PROBE_DEVFX", "0").c_str()) != 0)
+    {
+        _devFx = DevFxPanel::create(_battleEffects.get(), battleCanvas, W, LH,
+                                    envStr("PROBE_FX_STEM", "wm_1007_cure2_front"));
+        // The canvas owns it (it draws in the canvas's 960-tall space), so the scene graph holds it.
+        if (_devFx != nullptr)
+            battleCanvas->addChild(_devFx, 60);
+    }
+    // The headless trigger, the panel's own `PROBE_UI_ACT`: `PROBE_DEVFX_FIRE=<frame>:<arm>`
+    // (1 = BMB, 2 = EFK) so one run fires exactly one arm and a capture pair diffs the two.
+    if (_devFx != nullptr)
+        if (const char* d = std::getenv("PROBE_DEVFX_FIRE"))
+        {
+            int f = 0, arm = 0;
+            if (std::sscanf(d, "%d:%d", &f, &arm) == 2)
+            {
+                _devFx->fireAtFrame(f * 1000 + arm);
+                printf("DEVFX: scheduled frame %d -> arm %d (%s)\n", f, arm, arm == 1 ? "BMB" : "EFK");
+            }
+            else
+                printf("DEVFX: PROBE_DEVFX_FIRE '%s' is not <frame>:<arm> -- ignored\n", d);
+            fflush(stdout);
+        }
+    // The guard's effect (`initAction` case 1, 0x1bbbbc8): group 9000170 on its own rect, SIDE-AGNOSTIC --
+    // neither `initAction` nor `initMove` is overridden by any class, so a monster's AT 1 runs this block too.
+    _battleActors->onGuardEffect = [this](int slot, bool isEnemy, const ax::Rect& rect) {
+        if (_battleEffects == nullptr)
+            return;
+        const int n = _battleEffects->playGroupOnRect(9000170, rect, isEnemy ? "guard (enemy)" : "guard");
+        printf("BATTLE: %s %d guard effect -- group 9000170 ('Gard') on its own rect (%d segment(s))\n",
+               isEnemy ? "enemy" : "slot", slot, n);
+        fflush(stdout);
+    };
+    _battleActors->onActionStart = [this](bool casterIsEnemy, int slot, long long skillId, int reserveCmd,
+                                          int /*cgsId*/, int phase, bool targetIsEnemy, int targetSlot,
+                                          const ax::Rect& casterRect, const ax::Rect& targetRect) {
+        if (_battleEffects == nullptr)
+            return;
+        // This callback fires ONCE PER `@` PHASE (the actor replays its CGS per phase), so the phase goes to the
+        // effect layer and only that phase's segments and damage divisions are scheduled.
+        _battleEffects->setActivePhase(phase);
+        if (!casterIsEnemy && (slot < 1 || static_cast<std::size_t>(slot) > _partyUnitIds.size()))
+            return;
+        // The damage record needs the skill's attack type and element mask; the hit callback carries no skill id,
+        // so the action start stamps them for the hits that follow.
+        _auxSkillId     = skillId;
+        _auxCasterEnemy = casterIsEnemy;
+        _auxActionType  = reserveCmd;  // the record's `getActionType()` (6 = the limit command)
+        // `BattleUnit::addReceivedActionInfo` 0x1bca790, called per target from `procCommand`: the TARGET records
+        // what it received (attacker, action type, the skill's `skillType`). Once per action, not per phase.
+        if (phase == 0 && _battleState != nullptr)
+        {
+            BattleUnitState* rec =
+                targetIsEnemy ? _battleState->enemySlot(targetSlot) : _battleState->playerSlot(targetSlot);
+            if (rec != nullptr)
+            {
+                const MonsterSkillRow ms = monsterSkillRow(skillId);
+                const int family         = casterIsEnemy ? 3 : (reserveCmd >= 0 && reserveCmd <= 6 ? reserveCmd : 0);
+                // A player's skill is not a monster row: the same `yjY4GK3X` column lives on the magic/ability
+                // rows. The basic attack (skill 0) is the attack kind by definition.
+                int kind = ms.found ? ms.skillType : (skillId == 0 ? 1 : 0);
+                if (!casterIsEnemy && !ms.found && skillId != 0)
+                {
+                    const SkillEffectRow pe = reserveCmd == 2 ? magicEffectRow(skillId) : abilityEffectRow(skillId);
+                    if (pe.found)
+                        kind = pe.skillType;
+                }
+                rec->receivedActions.push_back(BattleUnitState::ReceivedAction{family, kind, skillId});
+                printf("BATTLEAI: received action recorded on %s %d: family %d, skillType %d, skill %lld\n",
+                       targetIsEnemy ? "enemy" : "party", targetSlot, family, kind, skillId);
+            }
+        }
+        // ---- an enemy's action: the same pipeline the player's takes (dash -> action CGS -> this callback),
+        // with the skill EFFECT (`5A8SmwyC`) and the hit SCHEDULE built below in this same block.
+        if (casterIsEnemy)
+        {
+            const BattleUnitState* atk = _battleState ? _battleState->enemySlot(slot) : nullptr;
+            const BattleUnitState* tgt = _battleState ? _battleState->playerSlot(targetSlot) : nullptr;
+            // A SELF/ally action (`targetSlot == 0`, the AI's actTarget 1/4): no party destination. The skill's
+            // effect plays at the caster and a pt=3 row applies its status tokens to the CASTER.
+            if (atk != nullptr && targetSlot == 0 && skillId != 0)
+            {
+                const MonsterSkillRow ms = monsterSkillRow(skillId);
+                if (!ms.found)
+                {
+                    printf("BATTLEDMG: the enemy's self action names skill %lld, which has NO fixture row\n", skillId);
+                    return;
+                }
+                if (ms.processType == 3)
+                {
+                    const std::vector<std::string> toks = clientdata::splitOn(ms.param, ',');
+                    const int applied = applyStatusTokens(_battleState->buffs(true, slot), toks, 0, false, slot);
+                    printf("BATTLEBUFF: SELF cast %lld '%s' applied %d status term(s) to the caster\n", ms.id,
+                           ms.nameJp.c_str(), applied);
+                    _battleState->refreshVitals();
+                }
+                showSkillBanner(ms.nameJp, true);
+                const SkillEffectRow fx =
+                    parseSkillEffectRecord(ms.id, atk->name, ms.effectFrame, ms.damageFrame, std::string(),
+                                           std::to_string(ms.processType), ms.param, "self action");
+                const int scheduled = _battleEffects->playMonsterSkill(fx, "self action " + std::to_string(ms.id),
+                                                                       casterRect, casterRect, 0, 0,
+                                                                       /*casterIsEnemy=*/true, slot, 0);
+                printf("BATTLEFX: %d effect(s) scheduled for the self action at the caster\n", scheduled);
+                return;
+            }
+            if (atk == nullptr || tgt == nullptr)
+            {
+                if (logx::once(std::string("battle_state_slot_") + std::to_string(slot) + "_" +
+                               std::to_string(targetSlot)))
+                    logx::emit(
+                        logx::Cat::Content, logx::Level::Error, "content.missing",
+                        logx::fmt("BATTLEDMG: enemy slot %d or party slot %d is not in the state -- "
+                                  "no damage",
+                                  slot, targetSlot),
+                        {{"logical", std::to_string(slot)}, {"target", std::to_string(targetSlot)}, {"kind", "slot"}});
+                return;
+            }
+            // ---- which record: a monster's basic ATTACK does not go through a skill row -- its effect and damage
+            // sit on `F_MONSTER_PARTS_MST` (0x1b65968 / 0x1b657cc), coefficient 100.0f; skills use their own table.
+            std::string effectFrame, damageFrame, coefTok = "100", skillParam, what;
+            int processType    = 1;
+            long long recordId = 0;
+            // The drain (pt=25) -- the row's own shape (`HostData::drainParams`): absorb %, coefficient, a 1..100
+            // chance. The arm computes `calcAttack` and `calcMagic` and picks on vtable +0x15f8; we use ATTACK.
+            int drainAbsorb = 0;  // > 0 makes the hit a drain (the caster heals this % of the damage)
+            // The action's attack type (`Isb1GDe2`): `getCalcDmgType` 0x1b451b4 maps 1 -> {1}, 2 -> {2}, 3 ->
+            // {1,2}, else {}. The basic attack is action type 0, whose constant is {1}, so it starts known.
+            int actionAttackType       = 1;
+            bool actionAttackTypeKnown = true;
+            // the skill row's OWN element CSV, so the enemy's mask follows `getActElemsCsv`
+            // exactly as the player's does. The no-skill basic has no row and keeps the base mask.
+            std::string enemyElementCsv;
+            bool enemyHaveElementCsv = false;
+            if (skillId == 0)
+            {
+                _actionAttackType      = 1;  // the no-skill basic is physical (`actionAttackType`'s own default)
+                _actionAttackTypeKnown = true;
+                effectFrame            = atk->attackEffectFrame;
+                damageFrame            = atk->attackDamageFrame;
+                recordId               = atk->unitId;
+                what                   = "its unit's own attack record (`MonsterPartsMst` 5A8SmwyC / a9DvZ70c)";
+                printf(
+                    "BATTLEDMG: enemy slot %d '%s' ATTACK (no skill) -- %s = '%s' / '%s'; coefficient: the "
+                    "client's attack default 100.0f (`getDefaultAttackCoefficient`), no skill row involved\n",
+                    slot, atk->name.c_str(), what.c_str(), effectFrame.c_str(), damageFrame.c_str());
+            }
+            else
+            {
+                const MonsterSkillRow ms = monsterSkillRow(skillId);
+                if (!ms.found)
+                {
+                    printf(
+                        "BATTLEDMG: enemy slot %d '%s' acted with skill %lld, which has NO fixture row -- the "
+                        "value stays uncomputed\n",
+                        slot, atk->name.c_str(), skillId);
+                    return;
+                }
+                actionAttackType       = ms.attackType;  // the generated column is always emitted; an absent
+                _actionAttackType      = actionAttackType;
+                _actionAttackTypeKnown = true;
+                // value reads 0, which maps to category 4 like the client
+                enemyElementCsv     = ms.elementCsv;
+                enemyHaveElementCsv = ms.haveElementCsv;
+                if (ms.processType != 1 && ms.processType != 25)
+                {
+                    printf(
+                        "BATTLEDMG: enemy skill %lld '%s' is process type %d -- the host implements pt=1 and "
+                        "pt=25 (the drain) (`battle_ui.md`), so the value stays uncomputed (and with it the "
+                        "whole schedule: the effect and the hits are one call)\n",
+                        ms.id, ms.nameJp.c_str(), ms.processType);
+                    return;
+                }
+                if (ms.processType == 25)
+                {
+                    // The drain. The arm (pt=25 entry 0x1b90f14) rolls 1..100 against token[2] and, on a pass,
+                    // uses token[1] as the coefficient; it picks ATK vs MAGIC on vtable +0x15f8 -- we take ATTACK.
+                    int absorb = 0, chance = 100;
+                    float dcoef = 100.0f;
+                    std::string dnote;
+                    if (!drainParams(ms.param, absorb, dcoef, chance, dnote))
+                    {
+                        printf("BATTLEDMG: enemy skill %lld '%s' is pt=25 but %s -- nothing computed\n", ms.id,
+                               ms.nameJp.c_str(), dnote.c_str());
+                        return;
+                    }
+                    const int roll = damageDraw1To100();
+                    printf(
+                        "BATTLEDMG: enemy skill %lld '%s' is the DRAIN (pt=25): %s; roll %d vs chance %d "
+                        "-> %s (spine: ATTACK -- the client's own selector is a virtual the host does not "
+                        "read)\n",
+                        ms.id, ms.nameJp.c_str(), dnote.c_str(), roll, chance, roll <= chance ? "PASS" : "NO EFFECT");
+                    drainAbsorb = roll <= chance ? absorb : 0;
+                    if (drainAbsorb > 0)
+                    {
+                        // The coefficient rides the ordinary `di`/`coefTok` path below.
+                        coefTok = std::to_string(dcoef);
+                    }
+                    else
+                    {
+                        printf(
+                            "BATTLEDMG: the drain's roll failed -- the value stays 0 (the record's effect "
+                            "still plays)\n");
+                        coefTok = "0";
+                    }
+                }
+                effectFrame = ms.effectFrame;
+                damageFrame = ms.damageFrame;
+                processType = ms.processType;
+                skillParam  = ms.param;
+                recordId    = ms.id;
+                what        = "skill " + std::to_string(ms.id) + " '" + ms.nameJp + "'";
+                showSkillBanner(ms.nameJp, true);  // the enemy's name plate (`battle_skill_enemy.png`)
+            }
+            if (!skillParam.empty())  // a skill's token[6]; a basic attack keeps its default 100
+            {
+                std::size_t start = 0;
+                for (int n = 0; n <= 6 && start <= skillParam.size(); ++n)
+                {
+                    const std::size_t comma = skillParam.find(',', start);
+                    const std::string piece =
+                        skillParam.substr(start, comma == std::string::npos ? std::string::npos : comma - start);
+                    if (n == 6)
+                    {
+                        coefTok = piece;
+                        break;
+                    }
+                    if (comma == std::string::npos)
+                        break;
+                    start = comma + 1;
+                }
+            }
+            DamageInputs di;
+            // The status terms, through the one helper whose shape is read (BattleBuffs.h):
+            // `getTotalUnitAtk` 0x1bd4e34 reads the attacker's buff percent; `calcMagic` 0x1b27f50 the defender's.
+            di.atk = statTotalWithBuffs(
+                statBase(*atk, 0), statBase(*atk, 0),
+                static_cast<float>(_battleState->buffs(atk->enemy, atk->slot).atkUpPer()) + atk->reviseAtkPer +
+                    // The stat total's passive terms (`statUpPer`, BattlePassives.h): list 1 is the stat
+                    // percent; the EQUIP/tribe/element terms and the NVP floor are named, not built.
+                    atk->passives.passiveStatTotal(0, atk->tribeCsv, atk->nvType, equipForPassive(*atk)),
+                _battleState->buffs(atk->enemy, atk->slot).atkUp(), static_cast<long long>(atk->reviseAtkAdd),
+                // The equipment term the client adds OUTSIDE this getter, and the two percents on its flat
+                // (`getOneHandOrTwoHandsStatsuUpPer(3,1)`, `getDualWieldStatusupPer(3,1)`; BattleBuffs.h).
+                atk->atkEquip, static_cast<float>(atk->atkEquipPer), static_cast<float>(atk->atkEquipPer2),
+                badStatePer(*atk));
+            di.def = statTotalWithBuffs(
+                statBase(*tgt, 1), statBase(*tgt, 1),
+                static_cast<float>(_battleState->buffs(tgt->enemy, tgt->slot).defUpPer()) + tgt->reviseAtkPer +
+                    tgt->passives.passiveStatTotal(1, tgt->tribeCsv, tgt->nvType, equipForPassive(*tgt)),
+                _battleState->buffs(tgt->enemy, tgt->slot).defUp(), static_cast<long long>(tgt->reviseAtkAdd),
+                tgt->defEquip,
+                badStatePer(*tgt));  // DEF takes only the client's list-99 equip percent, which is unmodelled
+            di.ignoreDefPer    = atk->reviseDefDownPer;  // the ACTING (monster) unit's action status
+            di.isIgnoreDef     = atk->ignoreDefAction;   // pt=21's arm only (see BattleState.h)
+            di.reviseDamagePer = atk->reviseDamagePer;
+            // `BattleUnit::getDamageUpPer()` 0x1bcaebc: buff + passive + FIELD, but the first two are 8-byte
+            // stubs returning 0.0f (0x1b87408 / 0x1c1b760), so FIELD is the only nonzero input -- physics here.
+            di.damageUpPer = fieldDamageUpPer(
+                /*isPlayer=*/!atk->enemy, static_cast<int>(damageCategory(actionAttackType, actionAttackTypeKnown)));
+            if (di.damageUpPer != 0)
+                printf(
+                    "BATTLEDMG: damageUpPer %d -- the FIELD's own term (its buff/passive halves are 0.0f "
+                    "stubs in this build)\n",
+                    di.damageUpPer);
+            // the mask merges (types 1/3) or replaces (type 2/other) with the SKILL ROW's own CSV; the
+            // no-skill basic has no row and keeps the base. The FAMILY follows its type.
+            const std::vector<int> atkElems =
+                actElemMask(elementMaskOf(*atk, _battleState->buffs(atk->enemy, atk->slot)), enemyElementCsv,
+                            enemyHaveElementCsv, actionAttackTypeKnown ? actionAttackType : 1);
+            const int enemyElemType = actionAttackTypeKnown ? actionAttackType : 1;
+            _actionElements         = atkElems;
+            // Element resist: the buff half (`getAddElements`, ids 86+e) merged with the skill's CSV by
+            // `actElemMask`; the EQUIPMENT half is absent because an enemy has none (`getActElemsCsv` 0x1befbf4).
+            {
+                di.elementResistPer =
+                    elementResistPer(atkElems, enemyElemType, _battleState->buffs(tgt->enemy, tgt->slot));
+                // The enemy SKILL path's element trace (the basic one above prints only non-zero too): without
+                // this a zero resist is indistinguishable from "no element reached the calculation".
+                if (enemyHaveElementCsv)
+                    printf(
+                        "BATTLEDMG: enemy skill element csv '%s' -> %zu element(s) (type %d); target %s%d "
+                        "resist %d\n",
+                        enemyElementCsv.c_str(), atkElems.size(), enemyElemType, tgt->enemy ? "enemy " : "party slot ",
+                        tgt->slot, di.elementResistPer);
+                if (di.elementResistPer != 0)
+                    printf(
+                        "BATTLEDMG: elementResistPer %d over %zu attacker element(s) (type %d) -- a resistance is "
+                        "NEGATIVE\n",
+                        di.elementResistPer, atkElems.size(), enemyElemType);
+                // The element coefficient: buff third (ids 279/287/295/303 (+5032/5040)) and passive third
+                // (lists 91-94), by `elementCoefficientPer` (BattleBuffs.h); FIELD third and overdrive are named.
+                di.elementCoefficientPer =
+                    elementCoefficientPer(atkElems, enemyElemType, _battleState->buffs(atk->enemy, atk->slot),
+                                          atk->passives) +
+                    fieldElementCoefficient(atkElems, /*isPlayer=*/!atk->enemy,
+                                            /*magic=*/enemyElemType == 2);
+                if (di.elementCoefficientPer != 0)
+                    printf("BATTLEDMG: elementCoefficientPer %d over %zu element(s), attack type %d\n",
+                           di.elementCoefficientPer, atkElems.size(), enemyElemType);
+            }
+            di.coefficient = static_cast<float>(std::atof(coefTok.c_str()));
+            di.weapon      = weaponFluctuation(*atk);  // the equipped item's own fluctuation range
+            // `BattleCalc::applyLbDamageUp` 0x1b27550 gates on the ACTION TYPE 6 (or the active skill's +0x40)
+            // and applies the percent ADDITIVELY; the host's LB test is its cued command 6 (`_pickedCmd`).
+            const int cuedCmd = _actionIcons ? _actionIcons->command(slot) : 0;
+            applyLbDamageUpPer(di, _battleState->buffs(atk->enemy, atk->slot), atk->passives,
+                               /*isPlayer=*/!atk->enemy, cuedCmd, atk->reserveCmd);
+            // Break pair -- lists 95/96, only if `targetIsBreak()` (+0x6f0/+0x6f4/+0x6f8, vtable+0x8b0) -- a PROBE.
+            {
+                const int cat            = static_cast<int>(damageCategory(actionAttackType, actionAttackTypeKnown));
+                di.breakDamageUpPer      = atk->passives.breakDamageUpPer(cat);
+                di.breakTakenDamageUpPer = tgt->passives.breakTakenDamageUpPer(cat);
+                di.targetIsBreak         = tgt->broken;
+                // The passive model's coefficient gate -- computed and PRINTED, not applied: the family it
+                // feeds needs the host's action-type model; it would be 0.
+                {
+                    const int passCoef = atk->passives.coefficientUp(
+                        /*skillId=*/reserveCmd == 0 ? 0 : 0, /*processType=*/processType, /*attackType=*/0,
+                        /*isLb=*/cuedCmd == 6, /*b2=*/false, /*attackTypeKnown=*/false);
+                    if (passCoef != 0)
+                        printf(
+                            "BATTLEDMG: the passive model's coefficient gate yields %d for this action -- "
+                            "COMPUTED, not applied (the coefficient family waits on the host's action type)\n",
+                            passCoef);
+                }
+                if (di.breakDamageUpPer || di.breakTakenDamageUpPer)
+                    printf(
+                        "BATTLEDMG: break terms -- attacker up %d + target taken %d (category %d); the "
+                        "client's `targetIsBreak` gate is a PROBE (its gauge is unmodelled) -> %s\n",
+                        di.breakDamageUpPer, di.breakTakenDamageUpPer, cat,
+                        di.targetIsBreak ? "APPLIED" : "not applied");
+            }
+            // `equipDamageChangePer` -- the target's equip-damage buffs, MEANED over the attacker's weapon
+            // categories (see BattleState.h). 0 for any enemy attacker, by the client's own stub.
+            di.equipDamageChangePer = equipDamageChangePer(*atk, _battleState->buffs(tgt->enemy, tgt->slot));
+            if (di.equipDamageChangePer != 0)
+                printf(
+                    "BATTLEDMG: equipDamageChangePer %d (the target's equip-damage buffs, meaned over the "
+                    "attacker's weapon categories)\n",
+                    di.equipDamageChangePer);
+            di.level = atk->level;
+            applyCoefficientFamily(di, _battleState->buffs(atk->enemy, atk->slot), atk->passives, /*skillId=*/0,
+                                   processType, /*attackType=*/0, /*attackTypeKnown=*/false, cuedCmd == 6);
+            // The crit rider -- `procAttack` rolls once per (action,target) BEFORE the formula:
+            // `getRandom(1,100) <= getTotalCriticalPer(target)` (0x1bc3d90); only the basic attack takes it.
+            const int critChance = static_cast<int>(criticalChancePer(atk->passives, atk->reviseCritical));
+            if (skillId == 0 && critChance != kBaseCriticalChance)
+                printf("BATTLEDMG: critical chance %d (base %d + reviseCritical %.2f + passives %d, cap 70)\n",
+                       critChance, kBaseCriticalChance, atk->reviseCritical, atk->passives.criticalUpPer());
+            const bool critical = skillId == 0 && damageDraw1To100() <= critChance;
+            // The target's guard comes from the ICONS' cue -- `BattleUnitState::reserveCmd` has no writer.
+            const bool tgtGuards = tgt->guarding;  // `BattleUnit+0x3ad` -- see BattleState.h
+            long long total =
+                applyPostFormula(damageCalc(di), *atk, *tgt, atkElems, enemyElemType, actionAttackTypeKnown,
+                                 _battleState->buffs(atk->enemy, atk->slot).dmgUpPer(), tgtGuards, "action");
+            if (critical)
+            {
+                total = criticalDamage(total);
+                printf("BATTLEDMG: CRIT (roll <= %d, procAttack 0x1bc3d90) -> %lld\n", critChance, total);
+            }
+            printf(
+                "BATTLEDMG: enemy slot %d '%s' -- %s (pt=%d, coefficient %s) -> %lld against party slot "
+                "%d '%s'\n",
+                slot, atk->name.c_str(), what.c_str(), processType, coefTok.c_str(), total, targetSlot,
+                tgt->name.c_str());
+            // The record, through the SAME driver: the fixture's monster-skill columns are the skill tables'
+            // shape (`5A8SmwyC` / `a9DvZ70c` / process type / param CSV), so `parseSkillEffectRecord` reads them.
+            const SkillEffectRow fx =
+                parseSkillEffectRecord(recordId, atk->name, effectFrame, damageFrame, std::string(),
+                                       std::to_string(processType), skillParam, what);
+            printf("BATTLEFX: %s -> %s\n", what.c_str(), fx.why.c_str());
+            // The value goes WITH the schedule: the shared `_actionDamage` is the player's action-start
+            // window and is not touched here -- two same-side actions each hand their own total to their hits.
+            const std::string tag =
+                skillId == 0 ? std::string("enemy attack (parts row)") : ("monster skill " + std::to_string(recordId));
+            const int scheduled = _battleEffects->playMonsterSkill(fx, tag, casterRect, targetRect, targetSlot, total,
+                                                                   /*casterIsEnemy=*/true, /*casterSlot=*/slot,
+                                                                   /*absorbPercent=*/drainAbsorb, _actionElements);
+            printf(
+                "BATTLEFX: %d effect(s) scheduled for the monster's action; its hits land on party slot %d "
+                "on the record's own frames (a9DvZ70c='%s')\n",
+                scheduled, targetSlot, damageFrame.c_str());
+            return;  // the player-side block below owns the player's commands only
+        }
+        // The damage value is computed at the action's start from the state's own ATK/DEF by the client's
+        // arithmetic (`DamageCalc`, wrapper 0x1b27118); each division then splits it by the record's percentages.
+        _actionDamage = 0;
+        _actionElements.clear();
+        const BattleUnitState* atk = _battleState ? _battleState->playerSlot(slot) : nullptr;
+        const BattleUnitState* tgt = _battleState ? _battleState->enemySlot(1) : nullptr;
+        // The coefficient, per process type, from the row's `Ha9G5sCS` column: pt 1 (physical, and the LB
+        // family) -> token[6]. Others are mapped but not ported; pt 2 is a RECOVER path (0x1b910c8).
+        if (atk == nullptr || tgt == nullptr)
+        {
+            printf("BATTLEDMG: no battle state for slot %d or the enemy -- the damage stays the fixture\n", slot);
+        }
+        else
+        {
+            DamageInputs di;
+            // The status terms (see the enemy-side block above for the read).
+            di.atk = statTotalWithBuffs(
+                statBase(*atk, 0), statBase(*atk, 0),
+                static_cast<float>(_battleState->buffs(atk->enemy, atk->slot).atkUpPer()) + atk->reviseAtkPer +
+                    // the stat-up list-1 term -- the reader's full note sits at the enemy site
+                    atk->passives.passiveStatTotal(0, atk->tribeCsv, atk->nvType, equipForPassive(*atk)),
+                _battleState->buffs(atk->enemy, atk->slot).atkUp(), static_cast<long long>(atk->reviseAtkAdd),
+                // The equipment flat + its two percents; the reader sits at the enemy site.
+                atk->atkEquip, static_cast<float>(atk->atkEquipPer), static_cast<float>(atk->atkEquipPer2),
+                badStatePer(*atk));
+            di.def = statTotalWithBuffs(
+                statBase(*tgt, 1), statBase(*tgt, 1),
+                static_cast<float>(_battleState->buffs(tgt->enemy, tgt->slot).defUpPer()) + tgt->reviseAtkPer +
+                    tgt->passives.passiveStatTotal(1, tgt->tribeCsv, tgt->nvType, equipForPassive(*tgt)),
+                _battleState->buffs(tgt->enemy, tgt->slot).defUp(), static_cast<long long>(tgt->reviseAtkAdd),
+                tgt->defEquip, badStatePer(*tgt));  // DEF's list-99 equip percent is unmodelled
+            // `getIgnoreDefPer()` forwards to `BattleActionStatus::getReviseDefDownPer()` (0x1beec3c ->
+            // [[unit+0x5e0]]->vtable+0x90 -> 0x1b7cecc, `+0x98`), so it is the ACTING unit's action-status field.
+            di.ignoreDefPer    = atk->reviseDefDownPer;  // the ACTING unit's action status (the forwarder's target)
+            di.isIgnoreDef     = atk->ignoreDefAction;   // pt=21's arm only (see BattleState.h)
+            di.reviseDamagePer = atk->reviseDamagePer;   // `getReviseDamagePer`, additive (DamageCalc.cpp)
+            // `BattleUnit::getDamageUpPer()` 0x1bcaebc: buff + passive + FIELD, but the first two are 8-byte
+            // stubs returning 0.0f (0x1b87408 / 0x1c1b760), so FIELD is the only nonzero input -- physics here.
+            di.damageUpPer = fieldDamageUpPer(/*isPlayer=*/!atk->enemy, /*category=*/1);
+            if (reserveCmd == 0 && di.damageUpPer != 0)  // skills re-compute this below with their own
+                                                         // category; only the basic path owns this value
+                printf(
+                    "BATTLEDMG: damageUpPer %d -- the FIELD's own term (its buff/passive halves are 0.0f "
+                    "stubs in this build)\n",
+                    di.damageUpPer);
+            // Element resist: the buff half (`getAddElements`, ids 86+e); this BASIC path has no skill row, so
+            // no CSV is merged -- the equipment half is absent because an enemy has no equipment.
+            const std::vector<int> atkElems = elementMaskOf(*atk, _battleState->buffs(atk->enemy, atk->slot));
+            _actionElements                 = atkElems;
+            {
+                di.elementResistPer = elementResistPer(atkElems, 1, _battleState->buffs(tgt->enemy, tgt->slot));
+                if (di.elementResistPer != 0)
+                    printf(
+                        "BATTLEDMG: elementResistPer %d over %zu attacker element(s) (type 1) -- a resistance is "
+                        "NEGATIVE\n",
+                        di.elementResistPer, atkElems.size());
+                // The element coefficient: buff third (ids 279/287/295/303 (+5032/5040)) and passive third
+                // (lists 91-94) via `elementCoefficientPer` (BattleBuffs.h); its FIELD third is named there.
+                di.elementCoefficientPer =
+                    elementCoefficientPer(atkElems, 1, _battleState->buffs(atk->enemy, atk->slot), atk->passives) +
+                    fieldElementCoefficient(atkElems, /*isPlayer=*/!atk->enemy, /*magic=*/false);
+                if (di.elementCoefficientPer != 0)
+                    printf("BATTLEDMG: elementCoefficientPer %d over %zu element(s), attack type 1\n",
+                           di.elementCoefficientPer, atkElems.size());
+            }
+
+            if (di.ignoreDefPer != 0)
+                printf("BATTLEDMG: ignoreDefPer %d -- the acting unit's action status (getReviseDefDownPer)\n",
+                       di.ignoreDefPer);
+            // the weapon term: `getWeaponFluctuation` -- the equipped item's `hitRange` bounds
+            // (`min + rand % (max-min+1)`), or 100 when none carries one; the jump twin is a `mov w0,#100` stub.
+            di.weapon         = weaponFluctuation(*atk);
+            const int cuedCmd = _actionIcons ? _actionIcons->command(slot) : 0;
+            applyLbDamageUpPer(di, _battleState->buffs(atk->enemy, atk->slot), atk->passives,
+                               /*isPlayer=*/!atk->enemy, cuedCmd, atk->reserveCmd);
+            // Break pair -- lists 95/96, only if `targetIsBreak()` (+0x6f0/+0x6f4/+0x6f8, byte +0x1045) -- a PROBE.
+            {
+                const int cat            = 1;
+                di.breakDamageUpPer      = atk->passives.breakDamageUpPer(cat);
+                di.breakTakenDamageUpPer = tgt->passives.breakTakenDamageUpPer(cat);
+                di.targetIsBreak         = tgt->broken;
+                if (reserveCmd == 0 &&
+                    (di.breakDamageUpPer || di.breakTakenDamageUpPer))  // skills re-compute with their own category
+                    printf(
+                        "BATTLEDMG: break terms -- attacker up %d + target taken %d (category %d); the "
+                        "client's `targetIsBreak` gate is a PROBE (its gauge is unmodelled) -> %s\n",
+                        di.breakDamageUpPer, di.breakTakenDamageUpPer, cat,
+                        di.targetIsBreak ? "APPLIED" : "not applied");
+            }
+            di.equipDamageChangePer = equipDamageChangePer(*atk, _battleState->buffs(tgt->enemy, tgt->slot));
+            di.level                = atk->level;
+            di.limitExLv            = atk->limitExLv;  // `getUnitLimitExLv` (BattleUnit+0x370) -- the
+                                                       // instance's EX level (re-stats)
+            if (reserveCmd == 0)
+            {
+                // the basic attack has no skill row, so its process type is 0 -- the gate's all-"0" fallback
+                // form is the one path that does not depend on it.
+                applyCoefficientFamily(di, _battleState->buffs(atk->enemy, atk->slot), atk->passives, /*skillId=*/0,
+                                       /*processType=*/0, /*attackType=*/0,
+                                       /*attackTypeKnown=*/false, cuedCmd == 6);
+                di.coefficient = 100.0f;  // the basic attack's own coefficient (0x1b27118)
+                // The crit rider (see DamageCalc.h): v9.0.0 rolls it in `procAttack` 0x1bc3d90, once per
+                // (action,target), BEFORE the formula's own 85..100 draw; `procCommand` skills do not.
+                const int critChance = static_cast<int>(criticalChancePer(atk->passives, atk->reviseCritical));
+                if (critChance != kBaseCriticalChance)
+                    printf("BATTLEDMG: critical chance %d (base %d + reviseCritical %.2f + passives %d, cap 70)\n",
+                           critChance, kBaseCriticalChance, atk->reviseCritical, atk->passives.criticalUpPer());
+                const bool critical  = damageDraw1To100() <= critChance;
+                const bool tgtGuards = tgt->guarding;
+                _actionDamage =
+                    applyPostFormula(monsterDamageOverride(damageCalc(di), *atk, *tgt), *atk, *tgt, atkElems, 1, true,
+                                     _battleState->buffs(atk->enemy, atk->slot).dmgUpPer(), tgtGuards, "basic attack");
+                if (critical)
+                {
+                    _actionDamage = criticalDamage(_actionDamage);
+                    printf("BATTLEDMG: CRIT (roll <= %d, procAttack 0x1bc3d90) -> %lld\n", critChance, _actionDamage);
+                }
+                printf(
+                    "BATTLEDMG: computed %lld for slot %d vs the enemy (basic attack, coefficient 100 [the "
+                    "client's own]; modifiers 0 -- none is modelled yet)\n",
+                    _actionDamage, slot);
+            }
+            else
+            {
+                const long long s = slot;
+                long long rowId   = 0;
+                SkillEffectRow row;
+                if (reserveCmd == 6)
+                {
+                    const UnitView casterV = unitView(_partyUnitIds[static_cast<std::size_t>(slot - 1)]);
+                    rowId                  = casterV.master.limitBurstId;
+                    // the coefficient is per (LB id, LB level) -- `F_LIMITBURST_LV_MST`.
+                    row = limitBurstEffectRow(rowId, casterV.inst.lbLv);
+                }
+                else if ((reserveCmd == 2 || reserveCmd == 3) && s < (long long)_pickedSkillId.size())
+                {
+                    rowId = _pickedSkillId[static_cast<std::size_t>(slot)];
+                    row   = reserveCmd == 2 ? magicEffectRow(rowId) : abilityEffectRow(rowId);
+                }
+                // The row's `@` phase count is the action's length in phase-units -- the actor
+                // replays its CGS that many times and this callback fires once per replay.
+                if (_battleActors != nullptr)
+                    _battleActors->setActionPhases(casterIsEnemy, slot, row.found ? row.phaseCount : 1);
+                const int pt = row.processTypeRaw.empty() ? 0 : std::atoi(row.processTypeRaw.c_str());
+                float coef   = 0.0f;
+                std::string note;
+                // The magic arms first (a magic row's phase is one of the mapped magic types), then the
+                // physical family -- each with its own FORMULA, so a magic total never uses the attack arithmetic.
+                const bool isMagic = row.found && magicCoefficient(row, coef, note);
+                const bool isPhys  = !isMagic && row.found && physicalCoefficient(row, coef, note);
+                // pt=102 supplies the NUMERATOR as a `long long` (0x1b26b44 reads no ATK at all), so its base
+                // is passed as `di.atk` -- the field's meaning inverted, deliberately, and named in the log line.
+                long long armBase = 0;
+                // The arm's own `getTotalDef(1,1,1)` runs on the ATTACKER (x22 = `procCommand`'s first unit
+                // argument), a DIFFERENT unit from the `def` the formula divides by.
+                const bool isPt102 =
+                    !isMagic && !isPhys && row.found && attackParamsPt102(row, atk->def, armBase, coef, note);
+                // the two scripted action-status arms: pt=21 is the attack family (numerator from
+                // `getTotalAtk(1, actionType==6)`, flag `+0xe8c`); pt=70 reads token[3] as ignore-MDEF.
+                float pt21Coef = 0.0f, pt70Coef = 0.0f, pt113Coef = 0.0f;
+                int pt21AtkPer = 0, pt21AtkAdd = 0, pt21DefDown = 0;
+                int pt70IntlPer = 0, pt70IntlAdd = 0, pt70IgnMdef = 0, pt113IgnMdef = 0;
+                const bool isPt21  = !isMagic && !isPhys && !isPt102 && row.found &&
+                                     attackParamsPt21(row, pt21Coef, pt21AtkPer, pt21AtkAdd, pt21DefDown, note);
+                const bool isPt70  = !isMagic && !isPhys && !isPt102 && !isPt21 && row.found &&
+                                     attackParamsPt70(row, pt70Coef, pt70IntlPer, pt70IntlAdd, pt70IgnMdef, note);
+                const bool isPt113 = !isMagic && !isPhys && !isPt102 && !isPt21 && !isPt70 && row.found &&
+                                     attackParamsPt113(row, pt113Coef, pt113IgnMdef, note);
+                // The action's element list, published BEFORE the arm dispatch: `getActElemsCsv` is the record's
+                // own list whatever the process type, and the hit carries it (the absorb gate reads it).
+                const int actionElemType = row.haveAttackType ? row.attackType : (isMagic ? 2 : 1);
+                _actionElements          = actElemMask(elementMaskOf(*atk, _battleState->buffs(atk->enemy, atk->slot)),
+                                                       row.elementCsv, row.haveElementCsv, actionElemType);
+                if (isMagic || isPhys || isPt102 || isPt21 || isPt70 || isPt113)
+                {
+                    di.coefficient = isPt21 ? pt21Coef : (isPt70 ? pt70Coef : (isPt113 ? pt113Coef : coef));
+                    if (isPt102)
+                        di.atk = armBase;
+                    const BattleUnitBuffList& ab = _battleState->buffs(atk->enemy, atk->slot);
+                    const BattleUnitBuffList& tb = _battleState->buffs(tgt->enemy, tgt->slot);
+                    di.intl                      = statTotalWithBuffs(
+                        statBase(*atk, 2), statBase(*atk, 2),
+                        static_cast<float>(ab.intlUpPer()) + atk->reviseAtkPer +
+                            atk->passives.passiveStatTotal(2, atk->tribeCsv, atk->nvType, equipForPassive(*atk)),
+                        ab.intlUp(),
+                        0,  // the astat's INTL add is not in the host's action-status model (named)
+                        atk->magEquip, badStatePer(*atk));
+                    di.mnd = statTotalWithBuffs(
+                        statBase(*tgt, 3), statBase(*tgt, 3),
+                        tb.mndUpPer() + tgt->reviseAtkPer +
+                            tgt->passives.passiveStatTotal(3, tgt->tribeCsv, tgt->nvType, equipForPassive(*tgt)),
+                        tb.mndUp(),
+                        0,                                  // ... nor its MND add
+                        tgt->sprEquip, badStatePer(*tgt));  // the client's list-99 equip percent is unmodelled
+                    di.mdefUpPer       = static_cast<int>(tb.mdefUpPer());  // the client's own float getter
+                    di.reviseDamagePer = atk->reviseDamagePer;
+                    // `BattleUnit::getDamageUpPer()` 0x1bcaebc: buff + passive + FIELD, but the first two
+                    // are 8-byte stubs (0x1b87408 / 0x1c1b760); the FORM follows the damage-type CSV (0x1bcaf28).
+                    const int actionCat = static_cast<int>(damageCategory(row.attackType, row.haveAttackType));
+                    if (!row.haveAttackType)
+                        printf(
+                            "BATTLEDMG: this row's attack type is absent from our record -- the break "
+                            "category and the damageUpPer form take the client's unset-value fallback "
+                            "(category 4)\n");
+                    // the skill's own element CSV shapes the mask through `actElemMask`.
+                    printf("BATTLEDMG: the skill's own element CSV (Jn6BbR2P -> SkillMstBase+0x150) = '%s'%s\n",
+                           row.elementCsv.c_str(),
+                           row.haveElementCsv ? ""
+                                              : " (absent from the record; the "
+                                                "mask stays buff+equipment)");
+                    di.damageUpPer = fieldDamageUpPer(/*isPlayer=*/!atk->enemy, actionCat);
+                    if (di.damageUpPer != 0)
+                        printf(
+                            "BATTLEDMG: damageUpPer %d -- the FIELD's own term (its buff/passive halves "
+                            "are 0.0f stubs in this build)\n",
+                            di.damageUpPer);
+                    di.ignoreDefPer = atk->reviseDefDownPer;
+                    di.isIgnoreDef  = atk->ignoreDefAction;  // pt=21's arm only (see BattleState.h)
+                    // `getIgnoreMdefPer` -- the ATTACKER's own field (`[unit+0x930]`), read by `calcMagic`
+                    // 0x1b27f04: `mnd -= mnd*per/100` for per >= 1; `PROBE_REVISE` field 5 exercises it.
+                    di.ignoreMdefPer = atk->ignoreMdefPer;
+                    if (di.ignoreMdefPer != 0)
+                        printf("BATTLEDMG: ignoreMdefPer %d (the acting unit's own field; magic only)\n",
+                               di.ignoreMdefPer);
+                    // The arms' own tokens, applied after the defaults so they win.
+                    if (isPt21)
+                    {
+                        // The arm's tokens JOIN the accumulator the default block built -- `getTotalUnitAtk` sums
+                        // every percent source (0x1bd4f04) and the equipment flat is added outside it (0x1bcbf60).
+                        const std::vector<EquipForPassive> atkEquipV = equipForPassive(*atk);
+                        const int passivePer = atk->passives.passiveStatTotal(0, atk->tribeCsv, atk->nvType, atkEquipV);
+                        const float atkPer   = ab.atkUpPer() + atk->reviseAtkPer + static_cast<float>(pt21AtkPer) +
+                                               static_cast<float>(passivePer);
+                        const long long atkAdd = static_cast<long long>(atk->reviseAtkAdd) + pt21AtkAdd;
+                        di.atk = statTotalWithBuffs(statBase(*atk, 0), statBase(*atk, 0), atkPer, ab.atkUp(), atkAdd,
+                                                    atk->atkEquip, static_cast<float>(atk->atkEquipPer),
+                                                    static_cast<float>(atk->atkEquipPer2), badStatePer(*atk));
+                        printf(
+                            "BATTLEDMG: atk = base %lld + %lld x %.2f%% (buff %d + revise %d + arm %d + "
+                            "passive %d [list1 %d + tribe %d + list6 %d + list74 %d + list10004 %d]) + equip "
+                            "%lld + %lld x %d%% / %d%% + flat %lld (reviseAdd %lld) -> %lld\n",
+                            statBase(*atk, 0), statBase(*atk, 0), atkPer, static_cast<int>(ab.atkUpPer()),
+                            static_cast<int>(atk->reviseAtkPer), pt21AtkPer, passivePer, atk->passives.statUpPer(0),
+                            atk->passives.tribeStatUpPer(0, atk->tribeCsv),
+                            atk->passives.equipCategoryStatUpPer(1, atkEquipV),
+                            atk->passives.equipIdStatUpPer(1, atkEquipV),
+                            atk->passives.elementWeaponStatUpPer(3, atkEquipV), atk->atkEquip, atk->atkEquip,
+                            atk->atkEquipPer, atk->atkEquipPer2, ab.atkUp(), atkAdd, di.atk);
+                        di.isIgnoreDef  = true;
+                        di.ignoreDefPer = pt21DefDown;
+                        printf(
+                            "BATTLEDMG: pt=21 arm -- reviseAtkPer %d, reviseAtkAdd %d, reviseDefDownPer %d, "
+                            "ignoreDef ON (0x1b92528)\n",
+                            pt21AtkPer, pt21AtkAdd, pt21DefDown);
+                    }
+                    if (isPt70)
+                    {
+                        di.intl = statTotalWithBuffs(
+                            statBase(*atk, 2), statBase(*atk, 2),
+                            static_cast<float>(ab.intlUpPer()) + atk->reviseAtkPer + static_cast<float>(pt70IntlPer) +
+                                atk->passives.passiveStatTotal(2, atk->tribeCsv, atk->nvType, equipForPassive(*atk)),
+                            ab.intlUp(), static_cast<long long>(pt70IntlAdd), atk->magEquip, badStatePer(*atk));
+                        di.ignoreMdefPer = pt70IgnMdef;
+                        printf(
+                            "BATTLEDMG: pt=70 arm -- reviseIntlPer %d, reviseIntlAdd %d, ignoreMdefPer %d "
+                            "(0x1b96a88)\n",
+                            pt70IntlPer, pt70IntlAdd, pt70IgnMdef);
+                    }
+                    if (isPt113)
+                    {
+                        // the pt=113 arm reads token[1]/token[2] as CHANCE GATES, not an intl pair, so
+                        // the stat total keeps the state's own revision; only the MDEF percent moves.
+                        di.ignoreMdefPer = pt113IgnMdef;
+                        printf("BATTLEDMG: pt=113 arm -- coefficient %.2f (token[0], FLOAT), ignoreMdefPer %d\n",
+                               di.coefficient, pt113IgnMdef);
+                    }
+                    // `di.ignoreMdefPer` is the acting unit's own field (`getIgnoreMdefPer`, slot 0x11f0 / +0x930);
+                    // the pt=70/113 arms override it from token[3]. The two element values come from above.
+                    const int elemType              = actionElemType;
+                    const std::vector<int> atkElems = _actionElements;
+                    {
+                        const int cuedCmd = _actionIcons ? _actionIcons->command(slot) : 0;
+                        applyLbDamageUpPer(di, _battleState->buffs(atk->enemy, atk->slot), atk->passives,
+                                           /*isPlayer=*/!atk->enemy, cuedCmd, atk->reserveCmd);
+                        // Break pair -- lists 95/96, only if `targetIsBreak()` (+0x6f0/+0x6f4/+0x6f8) -- a PROBE.
+                        {
+                            const int cat            = actionCat;
+                            di.breakDamageUpPer      = atk->passives.breakDamageUpPer(cat);
+                            di.breakTakenDamageUpPer = tgt->passives.breakTakenDamageUpPer(cat);
+                            di.targetIsBreak         = tgt->broken;
+                            if (di.breakDamageUpPer || di.breakTakenDamageUpPer)
+                                printf(
+                                    "BATTLEDMG: break terms -- attacker up %d + target taken %d (category %d); the "
+                                    "client's `targetIsBreak` gate is a PROBE (its gauge is unmodelled) -> %s\n",
+                                    di.breakDamageUpPer, di.breakTakenDamageUpPer, cat,
+                                    di.targetIsBreak ? "APPLIED" : "not applied");
+                        }
+                        di.equipDamageChangePer =
+                            equipDamageChangePer(*atk, _battleState->buffs(tgt->enemy, tgt->slot));
+                        di.elementResistPer =
+                            elementResistPer(atkElems, elemType, _battleState->buffs(tgt->enemy, tgt->slot));
+                        if (di.elementResistPer != 0)
+                            printf(
+                                "BATTLEDMG: elementResistPer %d over %zu attacker element(s) (type %d) -- a "
+                                "resistance is NEGATIVE\n",
+                                di.elementResistPer, atkElems.size(), elemType);
+                        di.elementCoefficientPer =
+                            elementCoefficientPer(atkElems, elemType, _battleState->buffs(atk->enemy, atk->slot),
+                                                  atk->passives) +
+                            fieldElementCoefficient(atkElems, /*isPlayer=*/!atk->enemy, /*magic=*/isMagic);
+                        if (di.elementCoefficientPer != 0)
+                            printf("BATTLEDMG: elementCoefficientPer %d over %zu element(s), attack type %d\n",
+                                   di.elementCoefficientPer, atkElems.size(), elemType);
+                    }
+
+                    // the row's own attack type, when its record carried one (the gate's `L1` test)
+                    applyCoefficientFamily(di, _battleState->buffs(atk->enemy, atk->slot), atk->passives,
+                                           /*skillId=*/0, pt, row.attackType, row.haveAttackType, cuedCmd == 6);
+                    // No crit rider: `procCommand` arms attach no critical flag; only `procAttack` rolls one.
+                    const bool tgtGuards = tgt->guarding;
+                    _actionDamage        = applyPostFormula(
+                        monsterDamageOverride((isMagic || isPt70 || isPt113) ? damageCalcMagic(di) : damageCalc(di),
+                                              *atk, *tgt),
+                        *atk, *tgt, atkElems, elemType, true, _battleState->buffs(atk->enemy, atk->slot).dmgUpPer(),
+                        tgtGuards, "skill");
+                    printf(
+                        "BATTLEDMG: computed %lld for slot %d vs the enemy (cmd %d, %s formula, %s; "
+                        "modifiers 0 -- none is modelled yet)\n",
+                        _actionDamage, slot, reserveCmd, (isMagic || isPt70 || isPt113) ? "MAGIC" : "attack",
+                        note.c_str());
+                }
+                else if (pt == 2)
+                {
+                    // The heal: `calcMagicRecover` 0x1b2847c rides the SAME `_actionDamage` channel;
+                    // what it MEANS is decided by the sides at the hit (ally heals / enemy damages).
+                    long long flatAdd = 0;
+                    float recCoef     = 100.0f;
+                    std::string rnote;
+                    if (recoverParams(row, flatAdd, recCoef, rnote))
+                    {
+                        RecoverInputs ri;
+                        // `calcMagicRecover` 0x1b2847c calls `getTotalIntl(1,1,1)`/`getTotalMnd(1,1,1)` on the
+                        // CASTER (0x1b284ac / 0x1b284c4) -- the buff-wrapped totals, not the raw `atk->mag`/`spr`.
+                        const BattleUnitBuffList& ab = _battleState->buffs(atk->enemy, atk->slot);
+                        ri.intl                      = statTotalWithBuffs(
+                            statBase(*atk, 2), statBase(*atk, 2),
+                            ab.intlUpPer() + atk->reviseAtkPer +
+                                atk->passives.passiveStatTotal(2, atk->tribeCsv, atk->nvType, equipForPassive(*atk)),
+                            ab.intlUp(),
+                            0,  // the astat's INTL add is not in the host's model
+                            atk->magEquip, badStatePer(*atk));
+                        ri.mnd = statTotalWithBuffs(
+                            statBase(*atk, 3), statBase(*atk, 3),
+                            ab.mndUpPer() + atk->reviseAtkPer +
+                                atk->passives.passiveStatTotal(3, atk->tribeCsv, atk->nvType, equipForPassive(*atk)),
+                            ab.mndUp(),
+                            0,  // ... nor its MND add
+                            atk->sprEquip, badStatePer(*atk));
+                        ri.coefficient = recCoef;
+                        ri.flatAdd     = flatAdd;
+                        // The four coefficient getters (0x1b284fc-0x1b28550) -- asked with (isLb,b2) = (1,1),
+                        // (1,1), (1) and (1,0): a heal is not an LB, but these are the getters' own arguments.
+                        ri.coefficientUp =
+                            atk->passives.coefficientUp(/*skillId=*/0, pt, row.attackType,
+                                                        /*isLb=*/true, /*b2=*/true, row.haveAttackType) +
+                            ab.coefficientUpGated(219, /*moraleForm=*/false, /*skillId=*/0, pt, row.attackType,
+                                                  /*isLb=*/true, /*b2=*/true, row.haveAttackType);
+                        ri.lbCoefficientUp =
+                            ab.coefficientUpGated(384, /*moraleForm=*/false, /*skillId=*/0, pt, row.attackType,
+                                                  /*isLb=*/true, /*b2=*/true, row.haveAttackType);
+                        ri.coefficientUpByMorale   = ab.coefficientUpGated(5010, /*moraleForm=*/true, /*skillId=*/0, pt,
+                                                                           row.attackType, /*isLb=*/true,
+                                                                           /*b2=*/false, row.haveAttackType);
+                        ri.lbCoefficientUpByMorale = ab.coefficientUpGated(5011, /*moraleForm=*/true, /*skillId=*/0, pt,
+                                                                           row.attackType, /*isLb=*/true,
+                                                                           /*b2=*/false, row.haveAttackType);
+                        _actionDamage              = damageCalcRecover(ri);
+                        printf(
+                            "BATTLEDMG: cmd %d row %lld is process type 2 -- the RECOVER path: %s -> a heal of "
+                            "%lld on the ally side\n",
+                            reserveCmd, rowId, rnote.c_str(), _actionDamage);
+                    }
+                    else
+                        printf("BATTLEDMG: cmd %d row %lld is process type 2 (a HEAL) but %s -- nothing computed\n",
+                               reserveCmd, rowId, rnote.c_str());
+                }
+                else
+                    printf(
+                        "BATTLEDMG: cmd %d row %lld: no computed value -- %s (pt=%d; the arm table maps the "
+                        "other process types' tokens, but their FORMULA is not ported)\n",
+                        reserveCmd, rowId, note.c_str(), pt);
+            }
+        }
+        // a picked MAGIC (2) or SPECIAL ability (3) row -- the same data-driven schedule as the LB,
+        // sourced from `F_MAGIC_MST` / `F_ABILITY_MST` by the row's own id (recorded by the menu's `setOnPick`).
+        if (reserveCmd == 2 || reserveCmd == 3)
+        {
+            const std::size_t s     = static_cast<std::size_t>(slot);
+            const long long skillId = s < _pickedSkillId.size() ? _pickedSkillId[s] : 0;
+            if (skillId <= 0 || _pickedCmd[s] != reserveCmd)
+            {
+                printf(
+                    "BATTLEFX: slot %d issued reserved command %d but no %s row is picked (a cue change "
+                    "clears it) -- no effect\n",
+                    slot, reserveCmd, reserveCmd == 2 ? "magic" : "special");
+                return;
+            }
+            if (reserveCmd == 2)
+                _battleEffects->playMagic(skillId, casterRect, targetRect, _actionDamage > 0 ? _actionDamage : -1,
+                                          targetSlot, slot, _actionElements);
+            else
+                _battleEffects->playAbility(skillId, casterRect, targetRect, _actionDamage > 0 ? _actionDamage : -1,
+                                            targetSlot, slot, _actionElements);
+            return;
+        }
+        if (reserveCmd == 0)
+        {
+            // the BASIC ATTACK's record is the ATTACKER'S OWN `F_UNIT_MST` row -- `procAttack` 0x1bc3cdc
+            // fetches virtual slot 0xf18 (`UnitMst+0x158`) at 0x1bc3f80 -- NOT the learned `F_ABILITY_MST` row.
+            _battleEffects->playAttack(_partyUnitIds[static_cast<std::size_t>(slot - 1)], casterRect, targetRect,
+                                       _actionDamage, targetSlot, slot, _actionElements);
+            return;
+        }
+        if (reserveCmd != 6)
+        {
+            // guard (1) and the beast/item families have no invoker yet -- their execution paths are
+            // unread (the reserve commands themselves are known; the effect half is not).
+            printf("BATTLEFX: slot %d reserved command %d -- no effect invoker (guard/beast/item unread)\n", slot,
+                   reserveCmd);
+            return;
+        }
+        const long long lbId = unitView(_partyUnitIds[static_cast<std::size_t>(slot - 1)]).master.limitBurstId;
+        if (lbId <= 0)
+        {
+            printf("BATTLEFX: slot %d has no limit-burst id in its master row -- no effect\n", slot);
+            return;
+        }
+        // THE SPEND -- `BattleUnit::initAction` 0x1bbbee0 subtracts the burst's cost when the action executes
+        // (`isFullLbp() && isEnableLimitBurst()` is the client's issue gate; ours is the menu row and this line).
+        if (BattleUnitState* caster = _battleState ? _battleState->playerSlot(slot) : nullptr)
+        {
+            if (!caster->lbFull())
+            {
+                printf(
+                    "BATTLEFX: slot %d issued its LB with lbp %d/%d -- NOT full; the menu pick gate refuses "
+                    "this (S-2), so this is a probe path. `isUseLimitBurst` 0x1b3e8fc would refuse it too.\n",
+                    slot, caster->lbp, caster->lbpMax);
+            }
+            else
+                _battleState->spendLb(*caster);
+        }
+        _battleEffects->playLimitBurst(lbId, unitView(_partyUnitIds[static_cast<std::size_t>(slot - 1)]).inst.lbLv,
+                                       casterRect, targetRect, _actionDamage > 0 ? _actionDamage : -1, slot,
+                                       _actionElements);
+    };
+    // The damage division's clock (STAGED): the LB row's own `a9DvZ70c`, the record the client's
+    // `getDamageList` reads -- frames 3/59, split 20%/80%; the VALUE is a fixture (`PROBE_HIT_TOTAL`, CHOSEN).
+    const int hitTotal = (int)std::strtol(envStr("PROBE_HIT_TOTAL", "10000").c_str(), nullptr, 10);
+    // Font 50 = `battle_damage_physics`. The kind dispatch's fallback is 27, and which branch THIS LB takes
+    // is UNRESOLVED (`DamageDivData` pos 3 / type 2 consumers unread); `PROBE_HIT_FONT` is an instrument.
+    const int hitFont = (int)std::strtol(envStr("PROBE_HIT_FONT", "50").c_str(), nullptr, 10);
+    // Value-dependent in the client: `DamageParam+0x28` defaults to 1 (the ctor's `0x100000000` store) and
+    // `calcDamageResist` switches it to 0 or 2 by its comparisons; 2 -> scale 0.5 is the emulator A/B.
+    const int hitSize = (int)std::strtol(envStr("PROBE_HIT_DISPSIZE", "2").c_str(), nullptr, 10);
+    // The chain SE's real gate does not exist yet: `se_battle_chain_*` is FFBE's chain feedback and
+    // `decHp` gates it on `isEnableChain` + a count >= 1 + a NEW attacker. Off; `PROBE_CHAIN_SE=1` restores.
+    const bool chainSe    = envStr("PROBE_CHAIN_SE", "0") != "0";
+    _battleEffects->onHit = [this, hitTotal, hitFont, hitSize, chainSe, battleField](
+                                bool targetIsEnemy, int targetSlot, int ordinal, int percent, int pos, int type,
+                                long long actionTotal, bool casterIsEnemy, int casterSlot, int absorbPercent,
+                                const std::vector<int>& actionElements) {
+        // The value is the computed total when the calculator sourced this action, else the fixture -- and
+        // the line says WHICH. `-1` means "no computed value", so a computed ZERO stays distinguishable.
+        if (!targetIsEnemy && !casterIsEnemy)
+        {
+            // The RECOVER path: the action's value (`actionTotal`) is the heal the calculator computed from the
+            // row's own tokens; the division's percent splits it as it splits damage, and `heal` clamps at hpMax.
+            if (actionTotal <= 0)
+            {
+                printf(
+                    "BATTLEDMG: an ally-side record from a PLAYER caster with NO computed heal (%lld) -- the "
+                    "division is not applied\n",
+                    actionTotal);
+                fflush(stdout);
+                return;
+            }
+            const long long healValue = actionTotal * percent / 100;
+            if (_battleState != nullptr)
+            {
+                if (BattleUnitState* who = _battleState->playerSlot(targetSlot))
+                {
+                    const long long before  = who->hp;
+                    const long long applied = _battleState->heal(*who, healValue);
+                    printf(
+                        "BATTLEDMG: HEAL %lld -> party %d '%s' HP %lld -> %lld (applied %lld, clamped at "
+                        "hpMax %lld; setRecover 0x1bc4624 via calcMagicRecover 0x1b2847c)\n",
+                        healValue, targetSlot, who->name.c_str(), before, who->hp, applied, who->hpMax);
+                    refreshPartyTiles();
+                    ax::Rect numRect;
+                    if (_battleActors != nullptr && _battleActors->targetRect(targetSlot, /*enemy=*/false, numRect))
+                        // `FONT_RESOURCE_PATH`'s `[0x1c]` = `font/battle_recover` (id 28 in `fontPath`): a heal
+                        // draws the RECOVER font, not the damage font the hit used.
+                        BattleDamageDisplay::spawn(battleField, numRect, healValue, 28, hitSize, 3);
+                }
+            }
+            fflush(stdout);
+            return;
+        }
+        // `addReceivedDamageInfo` 0x1bcebd8: each landed hit appends to the target's `+0x1110` list with the
+        // damage type (the `setDamage` sites pass 1 physical / 2 magic) and the skill's element CSV.
+        std::vector<int> hitElements;  // the element NUMBERS this hit carries (the absorb gate reads them)
+        if (_battleState != nullptr)
+        {
+            BattleUnitState* hitTarget =
+                targetIsEnemy ? _battleState->enemySlot(targetSlot) : _battleState->playerSlot(targetSlot);
+            if (hitTarget != nullptr)
+            {
+                const MonsterSkillRow ms = monsterSkillRow(_auxSkillId);
+                const SkillEffectRow pe  = _auxCasterEnemy
+                                               ? SkillEffectRow{}
+                                               : (_auxSkillId == 0 ? SkillEffectRow{} : abilityEffectRow(_auxSkillId));
+                const int attackType     = ms.found ? ms.attackType : (pe.found ? pe.attackType : 0);
+                const std::string& elems = ms.found ? ms.elementCsv : pe.elementCsv;
+                int mask                 = 0;
+                hitElements              = actionElements;  // the ACTION's list, as the damage calc used it
+                for (int e : hitElements)
+                    mask |= 1 << e;
+                std::size_t start = 0;
+                for (int i = 1; i <= 8; ++i)
+                {
+                    const std::size_t comma = elems.find(',', start);
+                    const std::string bit =
+                        elems.substr(start, comma == std::string::npos ? std::string::npos : comma - start);
+                    if (!bit.empty() && bit != "0")
+                    {
+                        mask |= 1 << i;
+                        if (std::find(hitElements.begin(), hitElements.end(), i) == hitElements.end())
+                            hitElements.push_back(i);  // the element NUMBERS, for the absorb gate
+                    }
+                    if (comma == std::string::npos)
+                        break;
+                    start = comma + 1;
+                }
+                // `getCalcDmgType` 0x1b451b4 expands attack type 3 ("both") to `1,2`, so the client's three
+                // `setDamage` branches create a type-1 and a type-2 record; the host mirrors that pair.
+                const int types[2] = {attackType == 3 ? 1 : attackType, attackType == 3 ? 2 : 0};
+                for (int i = 0; i < 2; ++i)
+                    if (types[i] != 0)
+                        hitTarget->receivedDamages.push_back(
+                            BattleUnitState::ReceivedDamage{types[i], mask, _auxActionType, attackType});
+            }
+        }
+        const long long total = actionTotal >= 0 ? actionTotal : static_cast<long long>(hitTotal);
+        const long long value = total * percent / 100;
+        printf("BATTLEDMG: hit %d -> %lld HP (%d%% of the %s total %lld; record pos %d type %d)\n", ordinal, value,
+               percent, actionTotal >= 0 ? "COMPUTED" : "fixture", total, pos, type);
+        // The HP write-back: `clampDamage` then the client's `decHp` floor/cap (`BattleState::decHp`), and the
+        // bar follows with its lagging white tail (`UnitHpBar::updateBarAnime`).
+        if (_battleState != nullptr)
+        {
+            // The hit lands on WHATEVER the record's side says -- the party's units are the
+            // target of an enemy's action, and their display is the panel tiles made re-readable.
+            if (BattleUnitState* tgt =
+                    targetIsEnemy ? _battleState->enemySlot(targetSlot) : _battleState->playerSlot(targetSlot))
+            {
+                // ELEMENT ABSORPTION (proc 42): the client re-labels the record Proc 1 -> 2 in
+                // `DamageData::initialize` 0x1b2c98c, so `update` heals by `getDamage()` and `decHp` never runs.
+                if (_battleState->absorbsElement(*tgt, hitElements))
+                {
+                    const long long before = tgt->hp;
+                    const long long healed = _battleState->heal(*tgt, value);
+                    printf(
+                        "BATTLEDMG: ABSORBED (element absorption: passive 42 and/or buff 5001+e; element(s) %s) -- "
+                        "as the client's Proc-2 relabel would, "
+                        "this HEALS instead of decHp: %s %d '%s' HP %lld -> %lld (+%lld of %lld); "
+                        "the LB-crystal roll and the drain are NOT applied (named)\n",
+                        [&] {
+                        std::string e;
+                        for (int v : hitElements)
+                            e += (e.empty() ? "" : ",") + std::to_string(v);
+                        return e;
+                    }().c_str(), targetIsEnemy ? "enemy" : "party", targetSlot, tgt->name.c_str(), before, tgt->hp,
+                        healed, value);
+                    if (targetIsEnemy)
+                    {
+                        if (_enemyHpBar != nullptr)
+                            static_cast<BattleHpBar*>(_enemyHpBar)
+                                ->setPercent(tgt->hpMax > 0 ? (float)tgt->hp / (float)tgt->hpMax : 0.0f, true);
+                    }
+                    else
+                        refreshPartyTiles();
+                    // The number: Proc 2's `w21 = 0x1c` is a BITMAP-FONT index (`FONT_RESOURCE_PATH[0x1c]` =
+                    // `font/battle_recover`), so the font carries the colour; `spawn`'s last argument is zOrder.
+                    {
+                        // The client's Proc-2 kind is `0x1c` = `font/battle_recover` (id 28); the VALUE is the
+                        // record's own `+0x318`, which `update` never writes back, so it is NOT the HP clamp.
+                        ax::Rect numRect;
+                        if (_battleActors != nullptr && _battleActors->targetRect(targetSlot, targetIsEnemy, numRect))
+                            BattleDamageDisplay::spawn(battleField, numRect, value, 28, hitSize, 3);
+                    }
+                    return;
+                }
+                const long long before = tgt->hp;
+                // The damage RECORD's own accumulator (`BattleUnit+0x9b8`), before the HP clamp -- written
+                // inside `decHp(DamageData*)`; it returns the RECORDED value (capped at hp-1) the popup takes.
+                const long long rec = _battleState->noteReceivedDamage(*tgt, value);
+                // The HP write keeps the RAW value: `decHp(DamageData*)` leaves hp-1 and a separate pass kills,
+                // while the host's `decHp(long long)` floors at 0 -- a named divergence (no checkDead pass).
+                const bool alive = _battleState->decHp(*tgt, value);
+                // The counter decision (`setDamage` 0x1bac520); the CATEGORY is `getCategory()`, from the
+                // ACTION's attack type (3 makes a 1 and a 2, `getCalcDmgType`), never the record's `type`.
+                using battleCounter::DamageCategory;
+                const DamageCategory catFirst = damageCategory(_actionAttackType, _actionAttackTypeKnown);
+                const DamageCategory cats[2] = {_actionAttackType == 3 ? DamageCategory::Physical : catFirst,
+                                                _actionAttackType == 3 ? DamageCategory::Magic : DamageCategory::Other};
+                const bool haveSecond        = _actionAttackType == 3;
+                if (BattleUnitState* act =
+                        casterIsEnemy ? _battleState->enemySlot(casterSlot) : _battleState->playerSlot(casterSlot))
+                    for (int i = 0; i < 2; ++i)
+                        if (i == 0 || haveSecond)
+                            battleCounter::noteDamageLanded(*_battleState, *act, *tgt, value, cats[i],
+                                                            /*isReserve=*/false);
+                if (targetIsEnemy && _battleState != nullptr)
+                    _battleState->addTurnDamage(rec);  // the per-turn popup's total, the same recorded value
+                const float afterPct = tgt->hpMax > 0 ? (float)tgt->hp / (float)tgt->hpMax : 0.0f;
+                printf(
+                    "BATTLEDMG: %s %d '%s' HP %lld -> %lld (clampDamage 0..9,999,999,999 then "
+                    "floor(0)/cap(%lld); alive=%s; totalDamage(+0x9b8)=%lld, recorded=%lld)\n",
+                    targetIsEnemy ? "enemy" : "party", targetSlot, tgt->name.c_str(), before, tgt->hp, tgt->hpMax,
+                    alive ? "yes" : "NO", tgt->totalDamage, rec);
+                if (targetIsEnemy)
+                {
+                    // No hit-side AI write: `initTurn` zeroes the per-turn half of the block (flags 11..20,
+                    // 31..35) for the side whose turn opens, which is what used to look like a "wake" here.
+                    if (_enemyHpBar != nullptr)
+                        static_cast<BattleHpBar*>(_enemyHpBar)->setPercent(afterPct, true);
+                }
+                else
+                    refreshPartyTiles();
+                // The LB-crystal drop: rolled in `DamageData::update` ONCE PER DAMAGE RECORD (the host's `onHit`
+                // is per division, so `ordinal == 1`), with the ATTACKER's check count (`UnitMst+0x170`: 6), 35%.
+                if (targetIsEnemy && !casterIsEnemy && ordinal == 1)
+                {
+                    const bool overkill          = value > before;  // the target's overkill predicate (vcall 0x1380)
+                    const BattleUnitState* atk   = _battleState->playerSlot(casterSlot);
+                    const int checks             = atk != nullptr ? atk->dropCheckCnt : 1;
+                    const std::vector<int> slots = _battleState->rollLbCrystals(*tgt, overkill, checks);
+                    ax::Rect fromRect;
+                    if (!slots.empty() && _battleActors != nullptr &&
+                        _battleActors->targetRect(targetSlot, /*enemy=*/true, fromRect))
+                    {
+                        // The spawn point is the rect's BOTTOM-centre, not its middle: the client passes the
+                        // damage rect (centre at the feet); this host's rect is the whole sprite.
+                        const ax::Vec2 from(fromRect.getMidX(), fromRect.getMinY());
+                        for (int dstSlot : slots)
+                        {
+                            BattleLbCrystal::spawn(
+                                battleField, from,
+                                // Resolved at LAUNCH (after the hang), as the client's `getDestPoint` does.
+                                [this, dstSlot]() {
+                                ax::Rect r;
+                                if (_battleActors != nullptr && _battleActors->targetRect(dstSlot, false, r))
+                                    return ax::Vec2(r.getMidX(), r.getMidY());
+                                return ax::Vec2(0.0f, 0.0f);
+                            }, [this, dstSlot]() {
+                                if (_battleState != nullptr)
+                                    if (BattleUnitState* u = _battleState->playerSlot(dstSlot))
+                                        _battleState->addLimitBurstCrystal(*u);
+                                refreshPartyTiles();
+                            });
+                        }
+                    }
+                }
+                if (!alive)
+                {
+                    // Who dies how: an ENEMY fades (`MonsterUnit::deadFadeOut`, `3t7pZM5V`), only AFTER the
+                    // action's last hit + `+0xf70`'s 10 frames; a PLAYER plays 6 dying -> 7 dead.
+                    if (_battleActors)
+                    {
+                        if (targetIsEnemy)
+                            _battleActors->noteEnemyDead(targetSlot, tgt->deadEffect);
+                        else
+                            _battleActors->playDeath(targetSlot, /*enemy=*/false, tgt->deadEffect);
+                    }
+                    else
+                        printf(
+                            "BATTLEDMG: HP 0 but no actor layer is attached -- the death sheets (cgs 6/7) "
+                            "cannot be played\n");
+                }
+            }
+        }
+        // The hit SE: `decHp`'s chain branch plays `playSystemSe(cue)` under chain state -- `isEnableChain`,
+        // a count >= 1 and a NEW attacker (`BattleUnit+0xf28`; 66 chain, 67 element, 68 spark) -- unmodelled.
+        if (ordinal == 1)
+        {
+            if (chainSe)
+                playRecoveredSe("battle hit", "se_battle_chain_normal",
+                                "decHp 0x1bd0fb4 -> playSystemSe(0x42): new-attacker chain SE (hit 2 same "
+                                "attacker -> reset + skip; staged rule, PROBE_CHAIN_SE=1)");
+            else
+                printf(
+                    "BATTLEDMG: chain SE SUPPRESSED -- `se_battle_chain_*` is chain feedback and its gate "
+                    "(isEnableChain + chain count >= 1 + a new attacker) is not modelled; the LB's own SE "
+                    "is unaffected. PROBE_CHAIN_SE=1 restores the staged hit-1 rule\n");
+        }
+        // The drain (pt=25): the caster takes back a share of the damage it dealt -- the user's observation
+        // of the original is the acceptance; the share is token[0] (`drainParams`), applied after the hit.
+        if (absorbPercent > 0 && casterSlot >= 1)
+        {
+            const long long drained  = value * absorbPercent / 100;
+            BattleUnitState* drainer = casterIsEnemy ? (_battleState ? _battleState->enemySlot(casterSlot) : nullptr)
+                                                     : (_battleState ? _battleState->playerSlot(casterSlot) : nullptr);
+            if (drainer != nullptr && _battleState != nullptr)
+            {
+                const long long before  = drainer->hp;
+                const long long applied = _battleState->heal(*drainer, drained);
+                printf(
+                    "BATTLEDMG: DRAIN %d%% of %lld = %lld -> the caster (%s %d '%s') HP %lld -> %lld (applied "
+                    "%lld, clamped at hpMax %lld)\n",
+                    absorbPercent, value, drained, casterIsEnemy ? "enemy" : "party", casterSlot, drainer->name.c_str(),
+                    before, drainer->hp, applied, drainer->hpMax);
+                if (casterIsEnemy)
+                {
+                    // The single `_enemyHpBar` is SLOT 1's; a second enemy's HP has no bar, so a drain by it
+                    // would move the wrong one -- the log line is the evidence until per-slot bars exist.
+                    if (casterSlot == 1 && _enemyHpBar != nullptr)
+                        static_cast<BattleHpBar*>(_enemyHpBar)
+                            ->setPercent(drainer->hpMax > 0 ? (float)drainer->hp / (float)drainer->hpMax : 0.0f, true);
+                    else if (casterSlot != 1)
+                        printf(
+                            "BATTLEDMG: DRAIN's caster is enemy slot %d -- the screen has only slot 1's HP bar, "
+                            "so no bar follows this one (the state above is the value)\n",
+                            casterSlot);
+                }
+                else
+                    refreshPartyTiles();
+            }
+        }
+        if (_battleActors)
+        {
+            _battleActors->vibeTarget(targetSlot, targetIsEnemy);  // `setVibe`, once per damage division
+            // The number -- `DamageData::update`'s display half, in the SHAKEN theater: the label is on
+            // GameLayer 3 and `shakeLayer(2,5,...)` moves 2..5, so it moves with the enemy; z 3 is above units.
+            ax::Rect numRect;
+            if (_battleActors->targetRect(targetSlot, targetIsEnemy, numRect))
+                BattleDamageDisplay::spawn(battleField, numRect, value, hitFont, hitSize, 3);
+        }
+        fflush(stdout);
+    };
+    printf(
+        "BATTLEFX: ready -- an LB issue walks F_LIMITBURST_MST -> F_EFFECT_GROUP_MST -> F_EFFECT_MST "
+        "(PROBE_FX_IMPL=bishamon for the client's own runtime)\n");
+
+    printf("PROBE: begin\nPROBE: mode        = battle\n");
+    printf("PROBE: fixed delta = %.6f (deterministic)\n", kFixedDelta);
+    fflush(stdout);
+}
+
+void MainScene::teardownBattleScreen(UiSlotHost&)
+{
+    _battleMode = false;
+    if (_battleCanvasNode != nullptr)
+        setSceneInputRecursive(_battleCanvasNode, false);
+    if (_battleInfoUi != nullptr)
+        _battleInfoUi->setInputEnabled(false);
+    _battleTouch.reset();
+    _flickNavi           = nullptr;
+    _actionIcons         = nullptr;
+    _footerIndicators    = nullptr;
+    _footerAutoEnabled   = true;
+    _footerRepeatEnabled = true;
+    _footerReloadEnabled = true;
+    _battleActors.reset();
+    _battleEffects.reset();
+    _devFx   = nullptr;
+    _manager = nullptr;
+    _emitter = nullptr;
+    _ui      = nullptr;
+    _battleState.reset();
+    _battleInputs.reset();
+    _battleWave.reset();
+    _battleScript.reset();
+    _battleEntry    = BattleEntry{};
+    _winScriptTried = false;
+    _scriptPageShown.clear();
+    _battleFieldNode  = nullptr;
+    _battleCanvasNode = nullptr;
+    _battleInfoUi     = nullptr;
+    _preTurnFixture.clear();
+    _battleUnitScale = 1.7f;
+    _battleCanvasH   = 960.0f;
+    _enemySprites.clear();
+    _turnResult              = nullptr;
+    _skillBanner             = nullptr;
+    _skillBannerArt          = nullptr;
+    _skillBannerLabel        = nullptr;
+    _auxSkillId              = 0;
+    _actionAttackType        = 1;
+    _actionAttackTypeKnown   = true;
+    _auxActionType           = 0;
+    _auxCasterEnemy          = false;
+    _skillBannerFrames       = 0;
+    _lastTurnDamage          = 0;
+    _lastTurnChain           = 0;
+    _battleContentUnresolved = false;
+    _battleEndHandled        = false;
+    _waveClearFrames         = -1;
+    _celebrationFrames       = -1;
+    _clearBanner             = nullptr;
+    _enemyHpBar              = nullptr;
+    _battleItems.clear();
+    _dropResults.clear();
+    _actionDamage = 0;
+    _actionElements.clear();
+    _abilitySlot = 0;
+    _reserveSlot = 0;
+    _pickedCmd.clear();
+    _pickedSkillId.clear();
+    _uiLayer     = nullptr;
+    _itemMenu    = nullptr;
+    _abilityMenu = nullptr;
+    _partyUnitIds.clear();
+    _battleW     = 640.0f;
+    _censusEvery = 0;
+    _censusNext  = 0;
+}
+
+void MainScene::setBattleInputEnabled(bool on)
+{
+    if (_battleCanvasNode != nullptr)
+        setSceneInputRecursive(_battleCanvasNode, on);
+    if (_battleInfoUi != nullptr)
+        _battleInfoUi->setInputEnabled(on);
+}
+
 bool MainScene::init()
 {
     if (!Scene::init())
@@ -2269,32 +5431,9 @@ bool MainScene::init()
     // The resolution, once, for EVERY mode (see applyProbeResolution's header for why it lives there).
     applyProbeResolution();
 
-    // The incoming half of a scene change (`BaseScene::setFadeIn` 0x1e3a9c4): black at 255, then 20 per update.
-    // A probe launch never sets the flag, so `PROBE_MODE=battle` starts on frame 0 exactly as before.
-    if (g_sceneFadeIn)
-    {
-        g_sceneFadeIn = false;
-        auto* sheet   = LayerColor::create(Color32(0, 0, 0, 255), probeResW(), probeResH());
-        if (sheet != nullptr)
-        {
-            sheet->setAnchorPoint(Vec2(0.0f, 0.0f));
-            sheet->setPosition(Vec2(0.0f, 0.0f));
-            sheet->setOpacity(255);
-            addChild(sheet, 2000);
-            _fadeSheet     = sheet;
-            _fadeAlpha     = 255;
-            _fadeInPhase   = true;
-            _transitioning = true;
-            printf("SCENE: fade in from black - 20 alpha/update, 13 updates (`setFadeIn` 0x1e3a9c4)\n");
-            fflush(stdout);
-        }
-    }
-
     // Mode switch: PROBE_MODE=ui builds the shipped-screen UI probe; anything else (or unset) is
     // today's Effekseer effect path, unchanged.
     const char* mode = std::getenv("PROBE_MODE");
-    if (!g_sceneMode.empty())
-        mode = g_sceneMode.c_str();
     // A SHIPPED launch passes no mode: start at the beginning (`play` = splash -> title -> home). Every probe
     // names its mode, so "unset" can only mean a player double-clicked the binary.
     if (mode == nullptr || *mode == '\0')
@@ -2368,11 +5507,7 @@ bool MainScene::init()
     // ---- PROBE_MODE=vortex: the Dimensional Vortex chain (five tabs, the chamber list), plain rows -----
     if (std::string(mode ? mode : "") == "vortex")
     {
-        addChild(makeVortexFlow({}, [this]() {
-            g_battleCaller = "vortex";
-            requestSceneMode("battle");
-        }));
-        startVortexBgm();  // `GateScene::initialize` 0x2195ab8; the `play` route got it, this mode did not.
+        routeTo(RouteScreen::Vortex, false);
         printf("PROBE: begin\nPROBE: mode        = vortex\n");
         fflush(stdout);
         scheduleUpdate();  // every other mode does: without it `_frames` never advances, so capture and the
@@ -2417,6 +5552,46 @@ bool MainScene::init()
         // The mode IS the frame loop: without it the scene draws once with the startup camera (a shrunken
         // picture, black margins) and no page tick runs, so the exp countdown and motion are dead.
         scheduleUpdate();
+        return true;
+    }
+
+    // ---- PROBE_MODE=battleroute: the in-place Vortex -> BattleScreen -> Result -> Vortex walk ----
+    if (resultPageMode == "battleroute")
+    {
+        printf("PROBE: begin\nPROBE: mode        = battleroute\n");
+        fflush(stdout);
+        _uiMode        = true;
+        _modeFlowStage = 0;
+        _modeFlowAt    = _frames + 4;
+        routeTo(RouteScreen::Vortex, false);
+        scheduleUpdate();
+        return true;
+    }
+
+    // ---- PROBE_MODE=resultlive: the LIVE Result sequence via MainScene's UiScreenRouter (no probe host) ----
+    if (resultPageMode == "resultlive")
+    {
+        printf("PROBE: begin\nPROBE: mode        = resultlive\n");
+        fflush(stdout);
+        _uiMode          = true;
+        _battleMode      = true;  // beginResultSequence's guard; no battle state is built in this mode
+        _resultProbeAuto = true;
+        beginResultSequence();
+        scheduleUpdate();
+        return true;
+    }
+
+    // ---- PROBE_MODE=navcheck: the screen-runtime spine's contract fixture (slots, stack, transitions) ----
+    // Runs and exits -- no scene is built; the spine runs on plain nodes, so no pixels are involved.
+    if (std::string(mode ? mode : "") == "navcheck")
+    {
+        printf("PROBE: begin\nPROBE: mode        = navcheck\n");
+        const int rc = navSelfCheck();
+        printf("PROBE: navcheck rc=%d\n", rc);
+        fflush(stdout);
+        _director->end();
+        if (rc)
+            std::exit(rc > 0 ? 1 : 0);  // a failing fixture must fail the RUN, not only print
         return true;
     }
 
@@ -2504,6 +5679,8 @@ bool MainScene::init()
         {
             addChild(ui, 0);
             _ui = ui;
+            ui->useInputSurface(_input.get(), 0);
+            _input->setInitialized(true);
         }
 
         {
@@ -2594,2352 +5771,11 @@ bool MainScene::init()
         return true;
     }
 
-    // ---- PROBE_MODE=battle: background + units on the target line -- a frame assembled from the game's own
-    // data (a real battle BG, a player unit facing left, an enemy monster). This is where the slices meet.
+    // ---- PROBE_MODE=battle: the battle screen routed through the rack (slot 10 + info 35) ----
     if (std::string(mode ? mode : "") == "battle")
     {
-        // Portrait, like the game and like the UI probe: FFBE is a 640x960/1024/1136 portrait client.
-        _battleMode = true;
-        // The policy is REPORTED: this line hardcoded EXACT_FIT, which stopped being true once a probe could run
-        // at a device-sized frame (run_probe.py defaults to 1080x1920 over a 640x1136 design = SHOW_ALL ~1.688).
-        const float sBattle = std::min(probeWindowSize().width / probeResW(), probeWindowSize().height / probeResH());
-        printf("BATTLE: window=%.0fx%.0f design=%.0fx%.0f %s (view scale %.3f)\n", probeWindowSize().width,
-               probeWindowSize().height, probeResW(), probeResH(),
-               (sBattle > 0.999f && sBattle < 1.001f) ? "EXACT_FIT" : "SHOW_ALL", sBattle);
-        // Position in the FIXED design space, not `getVisibleSize()`: the scene is not running yet, so the
-        // camera still holds the startup canvas (measured: 1280x720, which pushed the enemy off-screen).
-        const float W = probeResW(), H = probeResH();
-        // The battle rows' OWN space is 960 tall, whatever the design is: the shared layout is authored
-        // once and the family file then offsets it (below). Keep the two apart.
-        constexpr float LH = 960.0f;
-
-        // ---- the battle canvas: the family file's authored `main_canvas` row (`setMainCanvasOffset` 0x1e86b78,
-        // the canvas offset), read from the client's own family choice (`layoutFamilyCsv`).
-        float canvasX = 0, canvasY = 0, canvasW = 640, canvasH = LH;
-        {
-            const std::string family =
-                layoutFamilyCsv(res::dir("cpk_extract/apk/layout/layout/battle") + "/", "layout_battle");
-            if (readMainCanvasRow(family, canvasX, canvasY, canvasW, canvasH))
-                printf("BATTLE: main_canvas %s -> (%.0f,%.0f) %.0fx%.0f\n", family.c_str(), canvasX, canvasY, canvasW,
-                       canvasH);
-            else
-                logx::emit(logx::Cat::Content, logx::Level::Error, "content.missing",
-                           logx::fmt("BATTLE: main_canvas row NOT FOUND in %s -- canvas at (0,0)", family.c_str()),
-                           {{"logical", family}, {"kind", "layout_row"}});
-        }
-        auto* battleCanvas = Node::create();
-        _battleCanvasNode  = battleCanvas;
-        battleCanvas->setPosition(Vec2(canvasX, H - canvasY - canvasH));  // the row is a TOP-LEFT rect
-        addChild(battleCanvas, 0);
-        printf("BATTLE: canvas at (%.0f,%.0f) in a %.0fx%.0f design\n", battleCanvas->getPositionX(),
-               battleCanvas->getPositionY(), W, H);
-
-        // The theater vs the UI: the shake moves only the FIELD -- background, units, effects -- not the bars or
-        // tiles. `GameUtils::shakeLayer` moves `GameLayer::getLayer(2..5)`; this node is the host's equivalent.
-        auto* battleField = Node::create();
-        battleCanvas->addChild(battleField, 0);
-        _battleFieldNode = battleField;
-        _battleCanvasH   = canvasH;
-
-        // The per-turn result banner: the ordinary `BattleScene::showTurnResult` path -- the DmgRank SS5 motion
-        // is event-only (`getBattleType() == 5`). Field rect `BattleManager::getFieldRect` = (0,0,640,526).
-        {
-            const std::string mokujinDir =
-                res::dir("cpk_extract/en/resources/Ver202_resources/spritestudio/battle_mokujin_animation");
-            const std::string anitxtAtlas =
-                res::path("cpk_extract/en/resources/Ver162_resources_tutorial/image/ui/quest/quest_ext3.plist");
-            _turnResult = BattleTurnResult::create(mokujinDir, anitxtAtlas, BattleTurnResult::Mode::Ordinary);
-            if (_turnResult != nullptr)
-            {
-                _turnResult->setFieldRect(canvasW, 526.0f, canvasH);
-                battleField->addChild(_turnResult, 5);  // the client's composite is on GameLayer, z 5
-            }
-            else
-                printf("BATTLE: the turn-result banner could not be built (see BATTLETURNRESULT above)\n");
-        }
-        // The quest-cleared composite: `initWaveBattleClear` 0x204fe04 -> `addPlayer` 0x20501ac on layer 5.
-        _clearBanner = BattleClearBanner::create(battleField);
-
-        // The enemy's field scale: the recovered dot-mode value (1.7f, `HomeScene::setUnitDot` 0x1e54c44). The
-        // monster art is authored smaller, so the same scale reads correctly smaller.
-        const float us   = (float)std::atof(envStr("PROBE_UNIT_SCALE", "1.7").c_str());
-        _battleUnitScale = us;
-
-        // ---- the handover record, resolved before anything renders: one input, every probe named (BattleInputs.h).
-        // The party's precedence is `resolveParty`'s: probe -> departure loadout -> the save's deck -> the fixture.
-        const int actedSlot = std::atoi(envStr("PROBE_ACTED_SLOT", "0").c_str());
-        _battleInputs       = std::make_unique<BattleInputs>(resolveBattleInputs(actedSlot));
-        _battleInputs->print("BATTLEINPUTS");
-        const std::vector<BattleUnitInput>& party = _battleInputs->units;
-        // The battle's own state, built here from the record -- the client configures a battle before anything
-        // renders (`initializeChild` 0x1aefd94 -> `PlayerParty::entry` 0x1ae5bf4 -> `initializeStatus` 0x1c22a4c).
-        _battleState      = std::make_unique<BattleState>();
-        _lastTurnDamage   = 0;
-        _lastTurnChain    = 0;
-        _battleEndHandled = false;
-        _battleState->buildPlayerParty(*_battleInputs);
-        // The mission's phase chain: `WaveBattleScene` builds the list at initialize and `initWaveBattleParams`
-        // 0x1c3b654 zeroes the counters; this battle is the phase the record selected.
-        _battleWave   = std::make_unique<BattleWave>();
-        _battleScript = std::make_unique<BattleScript>();
-        // `setAiFlg(dispOrder, index, 1)` 0x1beee10 -> `[unit+0xb38 + index*4] = 1`; the walker only decides.
-        _battleScript->setAiFlgHook([this](int dispOrder, int index) {
-            if (_battleState == nullptr)
-                return;
-            BattleUnitState* u = _battleState->enemySlot(dispOrder);
-            if (u == nullptr || index < 0 || index >= static_cast<int>(u->aiFlags.size()))
-            {
-                printf("BATTLESCRIPT: cmd 17 setAiFlg(%d, %d) is out of range -- NOT written\n", dispOrder, index);
-                return;
-            }
-            u->aiFlags[static_cast<std::size_t>(index)] = 1;
-            printf("BATTLESCRIPT: cmd 17 -- enemy dispOrder %d aiFlags[%d] = 1 (the client's `+0xb38` write)\n",
-                   dispOrder, index);
-        });
-        const BattleWave::Step waveStart = _battleWave->init(_battleInputs->missionId, _battleInputs->phase);
-        _battleState->setWavePhase(_battleWave->phase());
-        _battleState->setWaveOrder(_battleWave->order());
-        if (waveStart != BattleWave::Step::Battle)
-            printf(
-                "WAVEBATTLE: the walk from phase %d ended in step %d BEFORE a battle (End=%d, Blocked=%d) -- the "
-                "enemy content has nothing to resolve\n",
-                _battleInputs->phase, static_cast<int>(waveStart), static_cast<int>(BattleWave::Step::End),
-                static_cast<int>(BattleWave::Step::Blocked));
-        // Only a BATTLE step re-reads the walk's phase. On End/Blocked `phase()` is past the list (or the refused
-        // row); re-resolving it replaced a valid phase with the default bg and no enemies.
-        if (waveStart == BattleWave::Step::Battle && _battleWave->phase() != _battleInputs->phase)
-        {
-            printf(
-                "WAVEBATTLE: the selected phase %d is a scene -- the first BATTLE is phase %d; the enemy content "
-                "resolves from there\n",
-                _battleInputs->phase, _battleWave->phase());
-            _battleInputs->phase = _battleWave->phase();
-            _battleInputs->battle =
-                resolveBattle(_battleInputs->missionId, _battleInputs->phase, _battleInputs->contentSeed);
-        }
-        // The battle's own touch rule (BattleTouch.h) -- the flick. Created before the UI so `cfg.onPointer` can
-        // capture it; its surface is the unit TILES, registered from the loaded layout (tags 100..105).
-        auto battleTouch = std::make_shared<BattleTouch>();
-        // the per-slot picked skill (0 = none) -- a menu pick records the row's id + reserved command
-        // here, and the action's invocation reads them. Sized before any slot can be picked.
-        _pickedCmd.assign(party.size() + 1, 0);
-        _pickedSkillId.assign(party.size() + 1, 0);
-        std::vector<BattleTouch::Unit> battleUnits;
-        for (std::size_t i = 0; i < party.size(); ++i)
-        {
-            _partyUnitIds.push_back(party[i].masterId);  // slot i+1 -> unit id, for the right flick's menu
-            printf("BATTLE: party %zu id=%d inst=%lld lv=%d name=%s%s · limit burst %d/%d · learned %zu\n", i + 1,
-                   party[i].masterId, party[i].instanceId, party[i].level, party[i].name.c_str(),
-                   party[i].acted ? " [acted]" : "", party[i].lbId, party[i].lbLevel, party[i].learned.size());
-        }
-
-        // ---- the enemy party: `MissionPhaseMst.BattleGroupID -> BattleGroupMst -> MonsterMst -> MonsterPartsMst`
-        // (`entry` 0x1ae2308), resolved by the record; the art pack stays a probe (a vintage choice, not state).
-        if (_battleState != nullptr)
-            _battleState->buildEnemyParty(*_battleInputs, canvasH);
-        logBattleKind();
-        if (_battleState != nullptr)
-            applyBattleProbes(*_battleState);
-        // `PROBE_AI_CENSUS=1` -- every `F_AI_MST` row through the shipping term evaluator, once, then the run
-        // continues normally. The numbers it prints are the coverage claim, so no doc has to carry one.
-        if (const char* e = std::getenv("PROBE_AI_CENSUS"))
-        {
-            if (*e != '\0' && std::string(e) != "0" && _battleState != nullptr)
-            {
-                printf(
-                    "AICENSUS: walking every `F_AI_MST` row through the term evaluator (state: %zu player(s), "
-                    "%zu enemy unit(s))\n",
-                    _battleState->party().size(), _battleState->enemies().size());
-                battleAiCensus(*_battleState);
-            }
-        }
-        // `PROBE_AI_CENSUS_EVERY=<frames>`: the same walk again as the battle's own state moves (damage, buffs,
-        // flags). Every state it runs in is one the game produced, so a diff between snapshots is evidence.
-        if (const char* e = std::getenv("PROBE_AI_CENSUS_EVERY"))
-        {
-            const int every = std::atoi(e);
-            if (every > 0 && _battleState != nullptr)
-            {
-                _censusEvery = every;
-                _censusNext  = every;
-            }
-        }
-        // `PROBE_LB_ROW=<lbId>,<level>` (viewing only) prints the row the LB ACTION reads -- the base row's
-        // effect/damage tokens with `F_LIMITBURST_LV_MST`'s per-level param and cost overlaid.
-        if (const char* e = std::getenv("PROBE_LB_ROW"))
-        {
-            const std::string spec  = e;
-            const std::size_t comma = spec.find(',');
-            const long long id      = std::atoll(spec.substr(0, comma).c_str());
-            const int lv            = comma == std::string::npos ? 1 : std::atoi(spec.c_str() + comma + 1);
-            const SkillEffectRow r  = limitBurstEffectRow(id, lv);
-            printf(
-                "PROBE_LB_ROW: id %lld level %d found=%s param='%s' cost=%d lbLevel=%d effect='%s' damage='%s'"
-                " | %s\n",
-                id, lv, r.found ? "yes" : "NO", r.paramCsv.c_str(), r.lbCost, r.lbLevel, r.raw.c_str(),
-                r.damageRaw.c_str(), r.why.c_str());
-        }
-        // The configuration record the state was built with (`BattleState`'s identity block), printed with every
-        // extrinsic value's source named. One input: the record above.
-        if (_battleState != nullptr)
-        {
-            _battleState->setup().print("BATTLESETUP");
-            printf(
-                "BATTLESETUP: mission/phase/content-seed <- %s; `BattleState` is a singleton (0x1c3ae9c) whose "
-                "+0xb8/+0x70/+0xf4 block this record mirrors\n",
-                _battleInputs->missionSource.c_str());
-        }
-        // ---- the background: `MissionBattleManager::setBackGround` 0x1af8774 draws the row's `BgImage` as a
-        // top-left plate at y = canvasOffY - 336, then `BattleBgUtil::setBattleBgEffect(spec, z=2, ...)`; PROBE_BG.
-        const std::string bgOverride = envStr("PROBE_BG", "");
-        // The PHASE ROW's bg id (`DYTx1Is3` -> F_BATTLE_BG_MST), not the 100022 fallback: the vortex trial carries
-        // 100741 -> `battle_bg_0074_01.jpg`, and the default row is a different plate.
-        const int phaseBgId     = _battleInputs != nullptr ? _battleInputs->battle.phase.bg : 0;
-        const BattleBgRow bgRow = battleBgRow(phaseBgId);
-        std::string bgPath      = bgOverride;
-        if (bgPath.empty() && bgRow.found)
-            bgPath = resolveBattleBgFile(bgRow.image);
-        const float bgTopY = H + 336.0f - canvasY;  // the client's (canvasOffY − 336), flipped to y-up
-        if (auto* bg = bgPath.empty() ? nullptr : Sprite::create(bgPath))
-        {
-            const Size tex    = bg->getTexture()->getContentSize();
-            const float cropW = std::min(tex.width, W);
-            bg->setTextureRect(Rect((tex.width - cropW) * 0.5f, 0.0f, cropW, tex.height));
-            bg->setAnchorPoint(Vec2(0, 0));
-            bg->setPosition(Vec2(0, bgTopY - bg->getContentSize().height));
-            battleField->addChild(bg, -10);
-            printf("BATTLE: bg plate=%s tex=%.0fx%.0f -> %.0fx%.0f top=%.0f (client y=%+.0f)\n", bgPath.c_str(),
-                   tex.width, tex.height, bg->getContentSize().width, bg->getContentSize().height, bgTopY,
-                   canvasY - 336.0f);
-            if (bgOverride.empty() && bgRow.found && !bgRow.effectInfo.empty())
-                // The module's anchor is the layer's top edge (world = anchor - texH/2 - yOffset), reproducing
-                // the client's setPosition; z is NEGATIVE so the backdrop sits under the field actors.
-                BattleBg::startLayers("BATTLE", battleField, W, bgTopY, bg->getContentSize().height, bgRow.effectInfo,
-                                      -9);
-            printf("BATTLE: bg row %lld (phase id %d)%s\n", bgRow.rowId, phaseBgId,
-                   bgRow.found ? "" : " -- NOT FOUND, the plate above is the probe/default");
-        }
-        else
-            printf("BATTLE: bg FAILED: %s\n", bgPath.c_str());
-        // The entry's state 1 owns the client's BGM call (`initBattle` 0x1e410c4 -> `playLocalBgm`).
-        _battleEntry.setOnInit([this]() {
-            if (_battleState != nullptr)
-                startBattleBgm(_battleState->setup().battleBgmId);
-        });
-        // `readyBattle` 0x1e3ec50 -> `BattleScriptList::getStartEvent()`: the phase's script, event 1.
-        _battleEntry.setOnReady([this]() { startScript(1); });
-        spawnEnemySprites();
-
-        // PROBE (viewing aids, NOT battle logic): `PROBE_HP=<slot>:<hp>[,...]` seeds the party's current HP and
-        // `PROBE_ENEMY_HP=<hp>` the enemy's; the state is the only place they write.
-        if (_battleState != nullptr && std::getenv("PROBE_HP") != nullptr)
-        {
-            std::istringstream in(std::getenv("PROBE_HP"));
-            std::string item;
-            while (std::getline(in, item, ','))
-            {
-                const std::size_t colon = item.find(':');
-                if (colon == std::string::npos)
-                {
-                    printf("PROBE_HP: '%s' is not slot:hp -- ignored\n", item.c_str());
-                    continue;
-                }
-                const int slot    = std::atoi(item.substr(0, colon).c_str());
-                const long long v = std::atoll(item.substr(colon + 1).c_str());
-                if (auto* u = _battleState->playerSlot(slot))
-                {
-                    u->hp = v;
-                    printf("BATTLE: PROBE_HP slot %d -> %lld/%lld\n", slot, u->hp, u->hpMax);
-                }
-                else
-                    printf("PROBE_HP: slot %d is out of range -- ignored\n", slot);
-            }
-        }
-        // `PROBE_MP=<slot>:<mp>[,...]` -- the same viewing aid for MP, which is what the ability menu's
-        // `lack_mp` gate reads (`isUseMagic` order 5 compares it against the skill's own cost).
-        if (_battleState != nullptr && std::getenv("PROBE_MP") != nullptr)
-        {
-            std::istringstream in(std::getenv("PROBE_MP"));
-            std::string item;
-            while (std::getline(in, item, ','))
-            {
-                const std::size_t colon = item.find(':');
-                if (colon == std::string::npos)
-                {
-                    printf("PROBE_MP: '%s' is not slot:mp -- ignored\n", item.c_str());
-                    continue;
-                }
-                const int slot    = std::atoi(item.substr(0, colon).c_str());
-                const long long v = std::atoll(item.substr(colon + 1).c_str());
-                if (auto* u = _battleState->playerSlot(slot))
-                {
-                    u->mp = v;
-                    printf("BATTLE: PROBE_MP slot %d -> %d/%d\n", slot, u->mp, u->mpMax);
-                }
-                else
-                    printf("PROBE_MP: slot %d is out of range -- ignored\n", slot);
-            }
-        }
-        if (_battleState != nullptr && std::getenv("PROBE_ENEMY_HP") != nullptr)
-        {
-            // `PROBE_ENEMY_HP=<hp>[,<slot>]` -- the slot defaults to 1 (the original form). Setting an enemy BELOW
-            // its maximum is what makes a DRAIN observable: the caster heals itself, so its bar has to have room.
-            const std::string spec  = std::getenv("PROBE_ENEMY_HP");
-            const std::size_t comma = spec.find(',');
-            const long long hp      = std::atoll(spec.substr(0, comma).c_str());
-            const int slot          = comma == std::string::npos ? 1 : std::atoi(spec.substr(comma + 1).c_str());
-            if (auto* e = _battleState->enemySlot(slot))
-            {
-                // The MAX travels with the HP: `decHp` caps at `hpMax` (`decHp(long long)` 0x1bd24b0), so writing
-                // hp alone snapped every hit back to the old maximum (`30000 -> 100`, capped at 100).
-                e->hp = hp;
-                if (hp > e->hpMax)
-                    e->hpMax = hp;
-                printf("BATTLE: PROBE_ENEMY_HP -> enemy slot %d: %lld/%lld\n", slot, e->hp, e->hpMax);
-            }
-            else
-                printf("PROBE_ENEMY_HP: no enemy state at slot %d to write\n", slot);
-        }
-        // `PROBE_DUMMY=<slot>` -- the client's OWN dummy mechanism: `isDmgRankTarget()` (vtable slot 457,
-        // `DmgRankMonsterUnit` 0x1c321b8) makes `decHp` subtract 0 (0x1bd12c0) while the counters still accrue.
-        if (_battleState != nullptr && std::getenv("PROBE_DUMMY") != nullptr)
-        {
-            const int slot = std::atoi(std::getenv("PROBE_DUMMY"));
-            if (auto* e = _battleState->enemySlot(slot))
-            {
-                e->dmgRankTarget = true;
-                printf(
-                    "BATTLE: PROBE_DUMMY -> enemy slot %d '%s' is a DmgRankTarget: HP held, damage counters "
-                    "accrue (the client's own 0x1bd12a8 branch)\n",
-                    slot, e->name.c_str());
-            }
-            else
-                printf("PROBE_DUMMY: no enemy state at slot %d to mark\n", slot);
-        }
-
-        // The pre-turn phase and the turn machine, observable before either is drivable: the client seeds the
-        // side in `initBattle`, drains the battle-start queues, then turn 1 (`PROBE_PRETURN`, `PROBE_TURN`).
-        if (_battleState != nullptr)
-        {
-            const bool surprise = _battleState->setup().unawares;  // `BattleState+0x85`, the real field
-            const bool verbose  = std::getenv("PROBE_TURN") != nullptr || std::getenv("PROBE_TURN_LIVE") != nullptr ||
-                                  std::getenv("PROBE_PRETURN") != nullptr;
-            BattleTurn::seed(
-                *_battleState, surprise,
-                surprise
-                    ? "`BattleState+0x85` (`getScenarioBattleUnawaresFlg`) set by PROBE_SURPRISE=1 -- **AUTHORED "
-                      "for this run**: the value was generated server-side and exists in no client artifact "
-                      "(mechanics_research/turn_order_re.md §7.14)"
-                    : "`BattleState+0x85` (`getScenarioBattleUnawaresFlg`) is 0 (PROBE_SURPRISE absent or 0) -- so "
-                      "`setStartTurn` (`setNowTurn(1)`, 0x1b0ae98-a4) is the last word and `nowTurn` stays 1. "
-                      "Named, not concluded: the client's OR also reads the scene's vcall 0x948 and the phase "
-                      "row carries its own `UnawaresFlg` (+0xa4); the host reads neither "
-                      "(state_inventory.md §2.2)",
-                verbose);
-        }
-
-        // `PROBE_PRETURN=1` arms each unit's battle-start queue from the authored fixture and drains it, printing
-        // every value consulted; `BattleStartQueue.h` carries the rules, `PROBE_PRETURN_ARM_ONLY=1` stops at the arm.
-        if (_battleState != nullptr)
-            loadPassiveFixture(*_battleState, envStr("PROBE_PASSIVE_FIXTURE", hostDir() + "/passive_fixture.tsv"));
-        // the AUTHENTIC assignment, separate from the probe's arm -- an enemy whose part carries a
-        // passive set (`MonsterPartsMst` `jmKe42Yg`) gains exactly the passives the tables name.
-        const int authPassives = loadMonsterPassives(*_battleState);
-        if (authPassives > 0)
-            printf("PASSIVE: %d authentic monster passive instance(s) from the parts' own sets\n", authPassives);
-        // The player half: the learned special abilities whose command type is 1, through
-        // `setEquipPassive`'s own route (the equipment/materia share is named in the declaration).
-        const int playerPassives = loadPlayerPassives(*_battleState);
-        if (playerPassives > 0)
-            printf(
-                "PASSIVE: %d player passive instance(s) from the learned, equipment and vision-card routes "
-                "(command type 1)\n",
-                playerPassives);
-        // The equip percents, resolved once (the list is complete at battle start): perA =
-        // `getOneHandOrTwoHandsStatsuUpPer(3, 1)` 0x1c2c058 (list 13); perB = list 69, not modelled, so 0 (0x1c2bab4).
-        if (_battleState != nullptr)
-        {
-            for (int slot = 1; slot <= 8; ++slot)
-            {
-                BattleUnitState* u = _battleState->playerSlot(slot);
-                if (u == nullptr)
-                    continue;
-                const int per   = u->passives.equipAtkUpPer(equipForPassive(*u));
-                u->atkEquipPer  = per;
-                u->atkEquipPer2 = 0;
-                if (per != 0)
-                    printf(
-                        "BATTLE: unit %d '%s' equip ATK +%d%% on the %lld equipment ATK (the client's list-13 "
-                        "both-hands term, `getBothHandsUpPer`)\n",
-                        u->unitId, u->name.c_str(), per, u->atkEquip);
-                if (u->passives.exist(14))
-                    printf(
-                        "BATTLE: unit %d '%s' carries a DUAL-WIELD passive -- `getDualWieldStatusupPer` (list 69) is "
-                        "not modelled, so its equip percent stays 0 and the ATK total is LOW\n",
-                        u->unitId, u->name.c_str());
-            }
-        }
-
-        // `PROBE_FIELD=<fieldID>[,<fieldType>]` -- instantiate a field-effect area from `F_FIELD_EFFECT_MST` through
-        // the same reader the summon-beast and script writers use. ADDED ONCE: a per-frame add resets `restTurn`.
-        static bool fieldParsed = false;
-        if (!fieldParsed && std::getenv("PROBE_FIELD") != nullptr)
-        {
-            fieldParsed   = true;
-            const char* e = std::getenv("PROBE_FIELD");
-            const std::string spec(e);
-            const std::size_t comma = spec.find(',');
-            const int fieldId       = std::atoi(spec.substr(0, comma).c_str());
-            const int fieldType     = comma == std::string::npos ? 0 : std::atoi(spec.c_str() + comma + 1);
-            BattleFieldEffectArea area;
-            std::string why;
-            if (loadFieldEffectRow(fieldId, fieldType, &area, &why))
-            {
-                const BattleFieldEffectArea* added = BattleFieldEffectList::shared().add(area);
-                printf("PROBE_FIELD: fieldID %d (type %d, restTurn %d, %zu proc entr%s) %s\n", fieldId, fieldType,
-                       area.restTurn, area.params.size(), area.params.size() == 1 ? "y" : "ies",
-                       added != nullptr ? "added" : "REFUSED (no proc entries)");
-                for (const BattleFieldEffectParam& p : area.params)
-                    printf("PROBE_FIELD:   proc %d, %zu slot(s), slot0 player/enemy = %d/%d\n", p.procId,
-                           p.slots.size(), p.param(0, 0), p.param(0, 1));
-            }
-            else
-                printf("PROBE_FIELD: %s\n", why.c_str());
-        }
-
-        if (_battleState != nullptr && std::getenv("PROBE_PRETURN") != nullptr)
-        {
-            const std::string fixture = envStr("PROBE_PRETURN_FIXTURE", hostDir() + "/passive_fixture.tsv");
-            _preTurnFixture           = fixture;
-            const std::string order   = envStr("PROBE_PRETURN_ORDER", "block");
-            const unsigned seed       = static_cast<unsigned>(std::atoi(envStr("PROBE_PRETURN_SEED", "1").c_str()));
-            if (order != "block" && order != "alternate")
-                printf("TURNQUEUE: PROBE_PRETURN_ORDER='%s' is not block|alternate -- using block\n", order.c_str());
-            const int armed = BattleStartQueue::arm(*_battleState, fixture);
-            if (std::getenv("PROBE_PRETURN_ARM_ONLY") != nullptr)
-                printf(
-                    "TURNQUEUE: armed only (%d) -- the drain is SKIPPED so the turn gate has something to "
-                    "refuse (PROBE_PRETURN_ARM_ONLY)\n",
-                    armed);
-            else
-            {
-                const int fired = BattleStartQueue::run(*_battleState, order != "alternate", seed);
-                printf("TURNQUEUE: %d instance(s) armed, %d fired\n", armed, fired);
-            }
-        }
-
-        // `PROBE_TURN=<n>` walks n turn transitions with the client's own order and gate (`BattleTurn.h`): with
-        // `PROBE_PRETURN` set the walk runs AFTER the drain; without it the gate passes on the empty queue.
-        if (_battleState != nullptr && std::getenv("PROBE_TURN") != nullptr)
-        {
-            const int turns = std::atoi(envStr("PROBE_TURN", "4").c_str());
-            BattleTurn::run(*_battleState, turns > 0 ? turns : 4);
-        }
-
-        // ---- a real Bishamon effect, from the 2x corpus -- OPT-IN: the slice default is a static screen.
-        // `PROBE_EFFECT=<path>` brings back the integration (UI data + EdgeAnime units + the effect in one scene).
-        const std::string efkPath = envStr("PROBE_EFFECT", "");
-        if (!efkPath.empty())
-        {
-            FileUtils::getInstance()->addSearchPath(dirOf(efkPath));
-            FileUtils::getInstance()->addSearchPath(dirOf(efkPath) + "../");  // corpus: sibling effect_resource
-            Effekseer::SetLogger([](Effekseer::LogType t, const std::string& m) {
-                printf("EFK_LOG[%d]: %s\n", (int)t, m.c_str());
-                fflush(stdout);
-            });
-            const int efkV = probeEffectBinaryVersion(efkPath);
-            if (efkV > 0 && efkV > AX_PROBE_EFFECT_MAX_VERSION)
-                printf("BATTLE: effect REFUSED (body %d > ceiling %d)\n", efkV, AX_PROBE_EFFECT_MAX_VERSION);
-            else if (auto effect = efk::Effect::create(efkPath, 1.0f))
-            {
-                _manager = efk::EffectManager::create(Vec2(W, H));
-                _manager->setIsDistortionEnabled(true);
-                _emitter = efk::EffectEmitter::create(_manager);
-                _emitter->setEffect(effect);
-                _emitter->setPlayOnEnter(true);
-                _emitter->setIsLooping(true);
-                // Anchored to the FIRST enemy's own placement: the state's `home` is the value the sprite
-                // stands on, and the invocation record's target side stages targeting out (S-6).
-                const Vec2 enemyAnchor = (_battleState != nullptr && !_battleState->enemies().empty())
-                                             ? _battleState->enemies()[0].home
-                                             : Vec2(0.0f, 0.0f);
-                _emitter->setPosition(enemyAnchor);
-                battleField->addChild(_emitter, 1);
-                printf("BATTLE: effect=%s body=%d OK\n", efkPath.c_str(), efkV);
-            }
-            else
-                printf("BATTLE: effect FAILED: %s\n", efkPath.c_str());
-        }
-        else
-            printf("BATTLE: effect=OFF (static slice; set PROBE_EFFECT=<path> for the integration)\n");
-
-        // ---- battle UI scaffold: the shipped battle layout, on top of the live scene. `layout_battle_common.csv`
-        // is the whole screen (field_area, unit_panel1..6, the footer buttons).
-        if (std::atoi(envStr("PROBE_BATTLE_UI", "1").c_str()))
-        {
-            const std::string LB = res::dir("cpk_extract/apk/layout/layout/battle") + "/";
-            UiLayoutConfig cfg;
-            cfg.tag = "PROBE_BATTLE";
-            // ONLY the shared layout here. The info csv is SCREEN-anchored and gets its own UiScene: its rows are
-            // authored against the screen top, not the offset canvas (mixing them put the plate 140 px low).
-            cfg.csvs      = {res::file(LB, "layout_battle_common.csv")};
-            cfg.fontPath  = ClientText::defaultFontPath();
-            cfg.assetDirs = {
-                res::dir("cpk_extract/en/resources/Ver162_resources_tutorial/image/battle") + "/",
-                res::dir("cpk_extract/common_lang/resources/Ver273_resources_common/image/battle") + "/",
-                res::dir("cpk_extract/en/resources/Ver202_resources/image/battle") + "/",
-            };
-            cfg.atlases = {{"battle.plist", "battle.png"},
-                           {"battle_ext2.plist", "battle_ext2.png"},
-                           {"battle_buff.plist", "battle_buff.png"}};
-            cfg.designH = LH;  // the shared layout's own 960 space; `main_canvas` offsets the canvas node
-            // The shipped layout is a superset of battle states: default view = no dialogue, no
-            // break/raid monster bars (all three monster-bar variants would otherwise stack).
-            cfg.hidden = {
-                // A PC key-hint widget (`battle_pckey_q.png`, at (145,528)): a development/PC-port overlay,
-                // not part of the game's phone UI. the user saw it as a mysterious "Q".
-                "pc_key_icon",
-                // `field_effect_btn`'s CSV frame is the AUTO button, a layout-editor placeholder the client
-                // overwrites in code; hidden here, rebuilt with the field-effects state.
-                "field_effect_btn",
-                // The command wheel's four rows: authored off-canvas, so a static draw never showed them -- the item
-                // menu's tier slide drags `item_btn` (851,385) into view at x=211.
-                "attack_btn",
-                "special_btn",
-                "magic_btn",
-                "item_btn",
-                "talk_window",
-                "talk_name",
-                "talk_msg",
-                "talk_cursor",
-                "talk_thum",
-                "monster_name_base_break",
-                "monster_hp_gage_break",
-                "monster_name_break",
-                "monster_break_gage_back",
-                "monster_break_gage",
-                "monster_break",
-                "monster_name_base_raid",
-                "monster_name_raid",
-                "monster_hp_base_raid",
-                "monster_hp_bar_raid",
-                "monster_hp_gauge_raid",
-                "monster_raid_lv_label",
-                "monster_raid_lv_param",
-                // the unit-tile detail template -- cloned per member by cfg.panels. Two MECHANISMS, not
-                // interchangeable: `hidden` skips the row's build; the PANEL GROUP builds `templateRows` regardless.
-                "unit_thum",
-                "unit_name",
-                "unit_hp_gage",
-                "unit_mp_gage",
-                "unit_limit_gage",
-                "unit_hp_now",
-                "unit_hp_max",
-                "unit_hp_slash",
-                "unit_mp_now",
-                "unit_barrier_gage",
-                // The enemy's status-icon strip: only while the enemy holds buffs. The four `_num` rows have no
-                // frame; an unresolved row with no text paints its own name, a placeholder for "other state".
-                "enemy_buff_disp_atk",
-                "enemy_buff_disp_def",
-                "enemy_buff_disp_int",
-                "enemy_buff_disp_mnd",
-                "enemy_buff_disp_dmg_cut",
-                "enemy_debuff_disp_atk",
-                "enemy_debuff_disp_def",
-                "enemy_debuff_disp_int",
-                "enemy_debuff_disp_mnd",
-                "enemy_debuff_disp_atk_num",
-                "enemy_debuff_disp_def_num",
-                "enemy_debuff_disp_int_num",
-                "enemy_debuff_disp_mnd_num",
-            };
-
-            // The six party members: ONE template tile cloned per member, its icon and name taken from
-            // the resolved party. Nothing here names a unit, an id or a path.
-            PanelGroup g;
-            g.anchor       = "unit_panel1";
-            g.templateRows = {"unit_thum",   "unit_name",   "unit_hp_gage",  "unit_mp_gage", "unit_limit_gage",
-                              "unit_hp_now", "unit_hp_max", "unit_hp_slash", "unit_mp_now",  "unit_barrier_gage"};
-            g.iconRow      = "unit_thum";
-            g.nameRow      = "unit_name";
-            // SIX tiles always (`setUnitPanelNothing` 0x1af4cac draws an absent member's tile too); building only
-            // the filled slots left `unit_panel6` out of `panelRows()`, so the tier slide left it on screen.
-            constexpr std::size_t kBattleSlots = 6;
-            const std::size_t slotCount        = party.size() < kBattleSlots ? kBattleSlots : party.size();
-            for (std::size_t i = 0; i < slotCount; ++i)
-            {
-                PanelMember m;
-                m.panelRow = "unit_panel" + std::to_string(i + 1);
-                if (i >= party.size())
-                {
-                    m.empty = true;  // no unit in this slot: the tile and the dim overlay, nothing else
-                    g.members.push_back(m);
-                    continue;
-                }
-                // The tile's numbers and fills read the BATTLE STATE (no value re-derived here): `max` is the unit's
-                // max AT ITS LEVEL (a lv-10 Lasswell reads 581/581), not the maxLv endpoint; now == max until damage.
-                const auto& st     = _battleState->party()[i];
-                const long long hp = st.hp, hpMax = st.hpMax;
-                const long long mp = st.mp, mpMax = st.mpMax;
-                m.icon  = party[i].dir + "unit_icon_" + std::to_string(party[i].masterId) + ".png";
-                m.name  = party[i].name;
-                m.acted = st.acted;
-                if (hp >= 0 && hpMax > 0)
-                {
-                    m.texts["unit_hp_now"]   = std::to_string(hp);
-                    m.texts["unit_hp_slash"] = "/";
-                    m.texts["unit_hp_max"]   = std::to_string(hpMax);
-                    // bar1 = green (bar2 yellow / bar3 red -- the percent bands are not yet read from
-                    // `UnitHpBar`; the client's own bands land with the damage work).
-                    m.bars.push_back({"unit_hp_gage", "battle_unit_hp_bar1.png", (float)((double)hp / (double)hpMax)});
-                }
-                if (mp >= 0 && mpMax > 0)
-                {
-                    m.texts["unit_mp_now"] = std::to_string(mp);
-                    m.bars.push_back({"unit_mp_gage", "battle_unit_mp_bar.png", (float)((double)mp / (double)mpMax)});
-                }
-                if (st.lbpMax > 0)
-                {
-                    // The LB gauge's runtime fill: `unit_limit_gage` is drawn by the template, and this is its fill --
-                    // `battle_unit_limit_bar.png` / the `_full` pair, scaled on X like the HP/MP bars.
-                    m.bars.push_back(
-                        {"unit_limit_gage", "battle_unit_limit_bar.png", (float)((double)st.lbp / (double)st.lbpMax)});
-                }
-                g.members.push_back(m);
-            }
-            cfg.panels = {g};
-            // One template row is STATE-owned: the barrier gauge is built per unit and shown only while a barrier is
-            // up (`BattleUnit::getBarrierDurable` / `updateUnitBarrierGage` 0x1b01724). Declared, not hidden by hand.
-            cfg.stateRows["unit_barrier_gage"] =
-                "the barrier pool (BattleUnit::getBarrierDurable / updateUnitBarrierGage 0x1b01724)";
-            // The real `battle_com_reset_btn1/2.png` is absent from the extracted atlas; `battle_com_reload_btn1/2`
-            // is the same family (165x80) and its label is RELOAD, the control the user identified as live.
-            cfg.frameAliases = {{"battle_com_reset_btn1.png", "battle_com_reload_btn1.png"},
-                                {"battle_com_reset_btn2.png", "battle_com_reload_btn2.png"}};
-            // The enemy's name is runtime data; the layout row carries none, so `cfg.texts` replaces the
-            // placeholder as the tile names do. `forceLabel`: the client draws TEXT there; the frame is a placeholder.
-            cfg.forceLabel = {"monster_name"};
-            // The name is runtime data (the client writes it from the monster row). It comes from the battle
-            // state; the literal is only the fallback when the fixture has no row.
-            const std::string enemyName = (_battleState != nullptr && !_battleState->enemies().empty())
-                                              ? _battleState->enemies()[0].name
-                                              : "Dire Rat";
-            cfg.texts                   = {{"monster_name", enemyName}};
-            // The command wheel's rows are authored OFF-CANVAS (`attack_btn` at (974,712), `magic_btn` at (-457,222)),
-            // so a static frame draws none; they are hidden until the wheel's rest geometry is recovered.
-            printf("BATTLE: command wheel off-canvas at rest (client-rotated); bottom bar is on-canvas\n");
-            cfg.buttons = {
-                {"auto_btn", "battle_com_auto_btn1.png", "battle_com_auto_btn2.png"},
-                {"memory_btn", "battle_com_memory_btn1.png", "battle_com_memory_btn2.png"},
-                {"reset_btn", "battle_com_reload_btn1.png", "battle_com_reload_btn2.png"},
-                {"menu_btn", "battle_com_menu_btn1.png", "battle_com_menu_btn2.png"},
-            };
-            // the battle's own activation handler: the four bottom controls ship `_btn1`/`_btn2` pairs, and
-            // this routes the RELEASE (down selects, up fires).
-            cfg.onActivate = [this](const std::string& row) {
-                // 0x1afabbc whole: `+0x548` latch (our down/up matches) and `isScript()` slot 0x968 (NAMED GAP)
-                // gate every press; `setIsEnable(0)` hides the button's own +0x380, so a dark one never gets here.
-                const bool enabled = row == "auto_btn"     ? _footerAutoEnabled
-                                     : row == "memory_btn" ? _footerRepeatEnabled
-                                     : row == "reset_btn"  ? _footerReloadEnabled
-                                                           : true;  // menu_btn has no enable
-                if (!enabled)
-                {
-                    printf("BATTLE_ACT: %-10s released while GREY -- ignored (the client's touch node is hidden)\n",
-                           row.c_str());
-                    fflush(stdout);
-                    return;
-                }
-                // AUTO and REPEAT are the client's own handler bodies (0x1afabbc): auto flips `isAutoBattle()` +
-                // `setAutoBattleFlg`; repeat has TWO handlers (toggle 0x1afadb4 / one-shot 0x1afaf6c).
-                if (row == "auto_btn" || row == "memory_btn")
-                {
-                    if (_battleState == nullptr)
-                    {
-                        printf("BATTLE_ACT: %s released -- no battle state, nothing toggled\n", row.c_str());
-                        fflush(stdout);
-                        return;
-                    }
-                    BattleState& st          = *_battleState;
-                    const bool repeat        = row == "memory_btn";
-                    const bool repeatSetting = battleRepeatSetting();  // `UserConfigInfo+0x114 != 0`
-                    // `playOk(true)` -> `AdxPlayer::play(loadSystemSeAcb(), cue 0)`: the SystemSe bank's cue 0 is
-                    // `se_system_common_ok_1` (1349 ms, se_hunt.py length-matched) -- every menu OK in the game.
-                    playRecoveredSe("battle footer", "se_system_common_ok_1",
-                                    "MissionBattleManager::touchEndedChild -> LapisSoundPlayer::playOk(true) -> "
-                                    "AdxPlayer::play(System.acb, cue 0)");
-                    // `BattleParty::clearPartyAttackTarget()` (party vcall 0x28) -- the host has no party attack
-                    // target at all (the attack-only mode is unmodelled), so the call has nothing to clear.
-                    printf(
-                        "BATTLE_ACT: %-10s  party->clearPartyAttackTarget() (BattleParty vcall 0x28) has no host "
-                        "equivalent -- no party attack target exists\n",
-                        row.c_str());
-                    // `SpriteButton::playAnime()` = `anime(false)` 0x1f32534, a button-TYPE switch over a 0.1 s
-                    // scale/colour tween. Our footer controls carry the `_btn1`/`_btn2` pair and no type -- named.
-                    printf(
-                        "BATTLE_ACT: %-10s  SpriteButton::playAnime() (anime(false) 0x1f32534) not modelled -- "
-                        "the host button is a plain sprite pair\n",
-                        row.c_str());
-                    if (repeat)
-                    {
-                        if (repeatSetting || st.autoRepeatBattle())
-                        {
-                            // THE TOGGLE (0x1afadd4..0x1afae18) -- the MODE, only with the setting on (or the
-                            // mode already on, so it can always be switched off).
-                            const bool on = !st.autoRepeatBattle();
-                            st.setIsAutoRepeatBattle(on);
-                            st.setIsUserAutoRepeatBattle(on);
-                            printf(
-                                "BATTLE_ACT: memory_btn released -> REPEAT MODE %s (BattleState+0x12c/+0x12d = "
-                                "%d; the toggle path, `isEnableBattleAutoRepeat()` = %d)\n",
-                                on ? "ON" : "off", on ? 1 : 0, repeatSetting ? 1 : 0);
-                            if (_footerIndicators)
-                                _footerIndicators->updateAutoRepeatButton(st);
-                            applyFooterEnable();
-                        }
-                        else
-                        {
-                            // ONE-SHOT lane: gated on `isStartBattle()` (161) and `+0x401` (167); with either clear
-                            // the press is INERT. `+0x401` is a NAMED GAP, so this can fire where the client would not.
-                            int issued = 0;
-                            if (BattleTurn::inputOpen(st))
-                            {
-                                for (const BattleUnitState& u : st.party())
-                                {
-                                    if (!u.alive() || u.acted)
-                                        continue;
-                                    if (reloadReserveCmd(/*repeat=*/true, u.slot))
-                                        ++issued;
-                                }
-                            }
-                            if (issued > 0)
-                                refreshPartyTiles();
-                            printf(
-                                "BATTLE_ACT: memory_btn released -> ONE-SHOT REPEAT: %d slot(s) re-issued, NO mode "
-                                "(the `isEnableBattleAutoRepeat()`-off path, `touchEndedChild` 0x1afb4f4: "
-                                "`repeatReserveCmd(i)` per slot; +0x12c untouched = %d)\n",
-                                issued, st.autoRepeatBattle() ? 1 : 0);
-                        }
-                    }
-                    else
-                    {
-                        const bool on = !st.autoBattle();
-                        st.setAutoBattleFlg(on);
-                        st.setUserAutoBattleFlg(on);
-                        printf("BATTLE_ACT: auto_btn   released -> AUTO %s (BattleState+0x64/+0x65 = %d)\n",
-                               on ? "ON" : "off", on ? 1 : 0);
-                        if (_footerIndicators)
-                            _footerIndicators->updateAutoBtn(st);
-                        applyFooterEnable();
-                    }
-                    fflush(stdout);
-                    return;
-                }
-                if (row == "reset_btn")
-                {
-                    // `touchEndedChild` 0x84a: `playOk` (170) then `reloadReserveCmd(false,i)` per slot; it QUEUES.
-                    playRecoveredSe("battle footer", "se_system_common_ok_1",
-                                    "MissionBattleManager::touchEndedChild -> playOk(true) -> SystemSe cue 0");
-                    if (_battleState != nullptr)
-                    {
-                        int restored = 0;
-                        for (int i = 0; i < (int)_battleState->party().size(); ++i)
-                            if (reloadReserveCmd(/*repeat=*/false, i + 1))
-                                ++restored;
-                        printf(
-                            "BATTLE_ACT: reset_btn released -> RELOAD: %d of %zu slot(s) re-queued from the "
-                            "ORIGINAL command (`reloadReserveCmd(false,i)` per slot; nothing issued)\n",
-                            restored, _battleState->party().size());
-                        fflush(stdout);
-                    }
-                    return;
-                }
-                // `touchEndedChild` 1000 (MENU): `playOk` (150) then `setPause` + the menu scene (152). Navigation
-                // stays a named gap; the cue is the client's own and is played here.
-                playRecoveredSe("battle footer", "se_system_common_ok_1",
-                                "MissionBattleManager::touchEndedChild -> playOk(true) -> SystemSe cue 0");
-                const char* what =
-                    row == "menu_btn" ? "open BattleMenuScene (navigation not wired yet)" : "(unmapped battle row)";
-                printf("BATTLE_ACT: %-10s released -> %s\n", row.c_str(), what);
-                fflush(stdout);
-            };
-            // the battle's own touch rule (BattleTouch.h) -- the recovered flick. The loader's walk runs first;
-            // this sees the same local stream the client does. The TILES are the surface, and the press is CLAIMED.
-            cfg.onPointer = [this, battleTouch](PointerPhase phase, float x, float y) -> bool {
-                // While the item menu is open it owns the screen (the client is in another SCENE,
-                // `BattleItemMenuScene`): the tile rule must not keep firing under it.
-                if ((_itemMenu != nullptr && _itemMenu->isOpen()) ||
-                    (_abilityMenu != nullptr && _abilityMenu->isOpen()))
-                    return false;
-                const BattleTouch::Phase bp = phase == PointerPhase::Down   ? BattleTouch::Phase::Down
-                                              : phase == PointerPhase::Move ? BattleTouch::Phase::Move
-                                                                            : BattleTouch::Phase::Up;
-                battleTouchApply(battleTouch->onPointer(bp, x, y));
-                return bp == BattleTouch::Phase::Down && battleTouch->armedSlot() != 0;
-            };
-            if (auto* ui = UiScene::create(cfg))
-            {
-                // the battle UI's own tier, in ONE container so it can slide as the client's slide layers do
-                // (`slideMenuLayerLeft` 0x1b42f30: -screenWidth, 0, in 0.1 s); the backdrop and info overlay stay put.
-                _uiLayer = ax::Node::create();
-                battleCanvas->addChild(_uiLayer, 5);
-                _uiLayer->addChild(ui, 0);
-                // The skill-name banner: `setSkillNameDisp` 0x1e44e64 -> `setSystemMsg(name, 0, 60, enemy)`. The
-                // `skill_name` row is layout_battle_info.csv's (0,11 640x80); the art is the side's red plate.
-                _skillBanner = ax::Node::create();
-                _skillBanner->setPosition({0.0f, canvasH - 11.0f - 80.0f});
-                battleCanvas->addChild(_skillBanner, 100);
-                _skillBannerArt = ax::Sprite::createWithSpriteFrameName("battle_skill_ally.png");
-                if (_skillBannerArt != nullptr)
-                {
-                    _skillBannerArt->setAnchorPoint({0.0f, 0.0f});
-                    _skillBanner->addChild(_skillBannerArt, 0);
-                }
-                _skillBannerLabel = ClientText::createLabel("", 23, ax::Color32(255, 255, 255, 255));
-                if (_skillBannerLabel != nullptr)
-                {
-                    _skillBannerLabel->setAnchorPoint({0.5f, 0.5f});
-                    _skillBannerLabel->setPosition({320.0f, 40.0f});
-                    _skillBanner->addChild(_skillBannerLabel, 1);
-                }
-                _skillBanner->setVisible(false);
-                _ui = ui;             // so PROBE_UI_ACT / PROBE_UI_PRESS can drive it headlessly
-                applyFooterEnable();  // the client's own initial enable pass (`updateFooterBtn` runs every frame)
-                // the flick rule's surface is the unit TILE -- tags 100..105 registered by `setUnitPanel`
-                // (0x1af4fa0..0x1af4fb8) from each tile's own LayoutCache rect, so rule and drawn tile cannot disagree.
-                for (std::size_t i = 0; i < party.size(); ++i)
-                {
-                    ax::Rect r;
-                    const std::string row = "unit_panel" + std::to_string(i + 1);
-                    if (ui->layoutRect(row, r))
-                    {
-                        battleUnits.push_back({(int)(i + 1), r, party[i].name});
-                        printf("BATTLE: slot %d tile '%s' rect=(%.0f,%.0f %.0fx%.0f) is the touch surface\n",
-                               (int)(i + 1), row.c_str(), r.origin.x, r.origin.y, r.size.width, r.size.height);
-                    }
-                    else
-                        printf("BATTLE_TOUCH: tile row '%s' not in the layout -- slot %d has no input\n", row.c_str(),
-                               (int)(i + 1));
-                }
-                battleTouch->setUnits(std::move(battleUnits));
-                // `touchBeganChild` 0x1afa55c arms only a unit where `isActionEnable()` (0x1afa628) holds, so a
-                // dead/erased/ineligible unit has no slide at all -- the client's own gate, not a UI convenience.
-                battleTouch->setArmGate([this](int slot) {
-                    if (_battleState == nullptr)
-                        return false;
-                    const BattleUnitState* u = _battleState->playerSlot(slot);
-                    if (u == nullptr)
-                        return false;
-                    // `touchBeganChild` 0x1afa55c needs the dim overlay (`getUnitSprite(1,pos)`) INVISIBLE.
-                    return !tileShouldDim(*u);
-                });
-                printf(
-                    "BATTLE_TOUCH: rule armed with %zu tile(s) -- tap: nothing; hold 400 ms: flick navi; "
-                    "flick >= 80 px: up attack / down guard / right ability / left item; a dark/uneligible "
-                    "unit does not ARM (isActionEnable 0x1afa628)\n",
-                    battleTouch->unitCount());
-                _battleTouch = battleTouch;
-                // the per-unit action icons: the client clones the layout's `cmd_baloon`/`cmd_mini` pair onto
-                // every unit; the rows are a POSITION TEMPLATE for slot 1, read then hidden (0x1af6330..0x1af63bc).
-                ax::Rect balloonRow, panel1Row, miniRow;
-                const bool haveTemplate = ui->layoutRect("cmd_baloon", balloonRow) &&
-                                          ui->layoutRect("unit_panel1", panel1Row) &&
-                                          ui->layoutRect("cmd_mini", miniRow);
-                if (haveTemplate)
-                {
-                    const ax::Vec2 off(balloonRow.origin.x - panel1Row.origin.x,
-                                       balloonRow.origin.y - panel1Row.origin.y);
-                    // The SS5 change layer's template is the ICON row and its position is a POINT -- the row's
-                    // top-left in the y-down space, so the y term uses `cmd_mini`'s TOP (0x1b03038..0x1b030b8).
-                    const ax::Vec2 offMini(miniRow.origin.x - panel1Row.origin.x,
-                                           miniRow.origin.y + miniRow.size.height - panel1Row.origin.y);
-                    ui->setRowVisible("cmd_baloon", false);
-                    ui->setRowVisible("cmd_mini", false);
-                    _actionIcons = BattleActionIcons::create();
-                    if (_actionIcons)
-                    {
-                        // Only the slots that HOLD a unit: `setUnitPanel` 0x1af5150 tests `PlayerUnit*` and a null
-                        // one branches to 0x1af6e20 (the epilogue), skipping the icon block at 0x1af6300 outright.
-                        std::vector<ax::Rect> tiles;
-                        for (std::size_t s = 0; s < party.size(); ++s)
-                        {
-                            ax::Rect tr;
-                            if (ui->layoutRect("unit_panel" + std::to_string(s + 1), tr))
-                                tiles.push_back(tr);
-                        }
-                        battleCanvas->addChild(_actionIcons, 8);
-                        _actionIcons->layout(tiles, off, offMini);
-                        printf(
-                            "ACTIONICONS: template offset (%.0f,%.0f) from cmd_baloon - unit_panel1; "
-                            "SS5 layer offset (%.0f,%.0f) from cmd_mini(top) - unit_panel1\n",
-                            off.x, off.y, offMini.x, offMini.y);
-                    }
-                }
-                else
-                    printf("ACTIONICONS: 'cmd_baloon'/'unit_panel1' not in the layout -- no per-unit icons\n");
-                // the flick navi, built after the UI's atlases (`battle_ext2.plist` / `battle.plist`) and hidden
-                // until a 400 ms hold. z 20 is above the UI (the client adds it at layer 0x16 = 22).
-                _flickNavi = BattleFlickNavi::create();
-                if (_flickNavi)
-                    battleCanvas->addChild(_flickNavi, 20);
-
-                // The footer's on-indicators: `initializeChild` 0x1aefd94 adds two SpriteStudio players over
-                // the buttons at layer 0x16, the auto one nudged 2 px left (literal, 0x1af1558), at the row's TOP-left.
-                ax::Rect autoRow, memoryRow;
-                if (ui->layoutRect("auto_btn", autoRow) && ui->layoutRect("memory_btn", memoryRow))
-                {
-                    _footerIndicators = BattleFooterIndicators::create();
-                    if (_footerIndicators != nullptr)
-                    {
-                        battleCanvas->addChild(_footerIndicators, 21);  // the client's layer 0x16 = 22; 21 keeps it
-                                                                        // under the flick navi and over the UI
-                        const ax::Vec2 autoAt(autoRow.origin.x - 2.0f, autoRow.origin.y + autoRow.size.height);
-                        const ax::Vec2 repeatAt(memoryRow.origin.x, memoryRow.origin.y + memoryRow.size.height);
-                        const int n = _footerIndicators->layout(autoAt, repeatAt);
-                        printf(
-                            "FOOTER: %d of 2 on-indicators laid out -- auto at (%.0f,%.0f) = auto_btn.x-2 its top, "
-                            "repeat at (%.0f,%.0f) = memory_btn.x its top (MissionBattleManager::initializeChild "
-                            "0x1af14e8/0x1af15b4)\n",
-                            n, autoAt.x, autoAt.y, repeatAt.x, repeatAt.y);
-                    }
-                }
-                else
-                    printf("FOOTER: auto_btn/memory_btn are not in the layout -- no on-indicators are possible\n");
-            }
-
-            // the LEFT flick's item menu: its own UiScene on `layout_battle_item_menu.csv`, closed one screen
-            // width right and slid in by `slideInItemMenuLayer`; `ITEM_NOTHING` when empty. The RIGHT flick mirrors it.
-            _abilityMenu = BattleAbilityMenu::create(W);
-            if (_abilityMenu)
-            {
-                battleCanvas->addChild(_abilityMenu, 31);
-                _abilityMenu->setOnClosed([this]() { battleSlideTier(-1.0f); });
-                // The pick path: a row's kind carries the reserved command (LB 6 / magic 2 / special 3) and
-                // `changeReadyAnime`'s pose. The slot comes from the MENU; an unusable row is refused at the tap.
-                _abilityMenu->setOnPick([this](int slot, int reserveCmd, int skillId, const std::string& name) {
-                    _abilitySlot = slot;  // the menu's own unit, so the record below cannot drift
-                    printf("BATTLE_TOUCH: ability '%s' (id %d) picked for slot %d -> reserved command %d\n",
-                           name.c_str(), skillId, slot, reserveCmd);
-                    // record the row's own id for the action's invocation. The LB row carries id 0
-                    // by design -- its record is the unit's `F_LIMITBURST_MST` row, read at issue time.
-                    if (_abilitySlot >= 1 && static_cast<std::size_t>(_abilitySlot) < _pickedSkillId.size())
-                    {
-                        _pickedSkillId[static_cast<std::size_t>(_abilitySlot)] = skillId;
-                        _pickedCmd[static_cast<std::size_t>(_abilitySlot)]     = reserveCmd;
-                    }
-                    // The unit this pick belongs to, captured HERE because the reserve response runs later (at the
-                    // screen's return) and `_abilitySlot` is the live "which menu is open".
-                    _reserveSlot = _abilitySlot;
-                    // NOT the icon/pop/halo/SE or the pose HERE: in the client those are the RESERVE's response, not
-                    // the row press's (only `playOk` and the flash). `setOnCommit` runs the change on return.
-                    printf(
-                        "BATTLE_TOUCH: slot %d pick recorded -- the icon/pop/halo/cue-86 + pose run on the "
-                        "commit (the screen's return)\n",
-                        _abilitySlot);
-                });
-                // The reserve response, at the client's own moment: the icon change + field pop + SS5 halo + cue 86
-                // (`changeReserveCmdIcon` 0x1b02e48) and the charging pose (`changeReadyAnime` 0x1bba56c).
-                _abilityMenu->setOnCommit([this](int slot, int reserveCmd, int skillId) {
-                    _reserveSlot = slot;
-                    printf(
-                        "BATTLE: reserve response for slot %d -- command %d (skill %d): icon + pop + halo + "
-                        "cue 86 + the pose (client changeReserveCmdIcon 0x1b02e48, at the target confirm)\n",
-                        slot, reserveCmd, skillId);
-                    runAction(Sequence::create(DelayTime::create(kTierSlide),
-                                               CallFunc::create([this, slot, reserveCmd]() {
-                        if (_actionIcons)
-                            _actionIcons->setCommand(slot, reserveCmd);
-                        if (_battleActors)
-                            _battleActors->playReady(slot, reserveCmd);
-                    }),
-                                               nullptr));
-                });
-                printf("ABILITYMENU: ready -- a RIGHT flick opens it (z 31, closed at x=%.0f)\n", -W);
-            }
-            _itemMenu = BattleItemMenu::create(W, _battleInputs ? _battleInputs->bag : std::vector<BattleItemInput>{});
-            if (_itemMenu)
-            {
-                _battleW = W;
-                battleCanvas->addChild(_itemMenu, 30);
-                _itemMenu->setOnClosed([this]() { battleSlideTier(1.0f); });
-                printf("ITEMMENU: ready -- a LEFT flick opens it (z 30, closed at x=%.0f)\n", W);
-            }
-
-            // `layout_battle_info.csv` is a SCREEN-anchored overlay: its rows are authored against the screen top
-            // (the `info_canvas` region), NOT the `main_canvas` canvas, so it needs its own UiScene at design height.
-            UiLayoutConfig info;
-            info.tag       = "PROBE_BATTLE_INFO";
-            info.csvs      = {res::file(LB, "layout_battle_info.csv")};
-            info.fontPath  = cfg.fontPath;
-            info.assetDirs = cfg.assetDirs;
-            info.atlases   = cfg.atlases;
-            info.designH   = H;
-            info.hidden = {// Transient: it pops in with a skill message and pops out; the default state has no message.
-                           "skill_name",  "talk_window", "talk_name",  "talk_msg",
-                           "talk_cursor", "talk_thum",   "pause_base", "pause_label"};
-            if (auto* infoUi = UiScene::create(info))
-                addChild(infoUi, 6);
-        }
-
-        // ---- party formation: the six `unit_dot1..6` rows ARE the field anchors:
-        // feet at the dot rect's bottom-centre, scale 1.7 (`setUnitDot` 0x1e54c44).
-        const float fscale = (float)std::atof(envStr("PROBE_FORMATION_SCALE", "1.7").c_str());
-        std::vector<ax::Vec2> fieldFeet;  // the field anchor per slot, for the cued-change icon pop
-        // The field unit per slot, kept for the animation bridge (BattleActors): the flick and the ability
-        // pick need the pointer, and the loop below used to drop it on the floor.
-        std::vector<std::pair<int, EdgeAnimePlayer*>> fieldUnitPtrs;
-        for (std::size_t i = 0; i < party.size(); ++i)
-        {
-            auto* u = EdgeAnimePlayer::create(party[i].masterId, envStr("PROBE_UNIT_ACTION", "idle"), party[i].dir);
-            if (!u)
-                continue;
-            fieldUnitPtrs.push_back({(int)(i + 1), u});
-            ax::Rect r;
-            const std::string key = "unit_dot" + std::to_string(i + 1);
-            const bool have       = _ui && _ui->layoutRect(key, r);
-            const float px        = have ? r.origin.x + r.size.width * 0.5f : W * 0.5f;
-            const float py        = have ? r.origin.y : H * 0.38f;  // r.origin.y IS the bottom edge here
-            // NO mirror: the atlas is authored FACING LEFT (verified on `unit_anime_100000202.png`) and the party
-            // stands on the right, so the art's own direction is the game's; a negative-x scale mirrored it again.
-            u->setScale(fscale);
-            u->setPosition(Vec2(px, py));
-            battleField->addChild(u, 0);
-            // the cued-change pop's anchor is the unit's CENTRE, half-height from the ACTIVE cgs's geometry:
-            // `getAnimeHeight` 0x1ba99d0 = `EdgeAnime::getSize(1)`, the union bbox; sampled once, as the client does.
-            const ax::Vec2 body = u->animeSize();
-            fieldFeet.push_back(ax::Vec2(px, py + body.y * 0.5f));
-            printf("BATTLE: slot %d cgs size = %.0fx%.0f (sampled once) -> pop anchor (%.0f,%.0f)\n", (int)(i + 1),
-                   body.x, body.y, px, py + body.y * 0.5f);
-            printf("BATTLE: slot %d -> %s at (%.0f,%.0f)%s\n", (int)(i + 1), key.c_str(), px, py,
-                   have ? "" : " [no layout row -- fallback]");
-        }
-        // now that the party stands on the field, hand the action icons their per-slot field anchors --
-        // the cued-change icon pop is placed over the UNIT (the client's `getUnitSprite` + 5x->1x shrink).
-        if (_actionIcons)
-            _actionIcons->setUnitAnchors(fieldFeet);
-
-        // ---- the enemy's HP bar: built in code by `createEnemyHpBar` 0x1b02284 from the `monster_hp_gage` row
-        // (its caller 0x1af96c4 reads getX/getY + (15,8)); a UI node on GameLayer 14, which the shake does not move.
-        if (_ui != nullptr)
-        {
-            ax::Rect gauge;
-            if (_ui->layoutRect("monster_hp_gage", gauge))
-            {
-                _enemyHpBar = BattleHpBar::create(gauge);
-                if (_enemyHpBar != nullptr)
-                {
-                    battleCanvas->addChild(_enemyHpBar, 6);
-                    if (const BattleUnitState* e = _battleState ? _battleState->enemySlot(1) : nullptr)
-                    {
-                        const float frac = e->hpMax > 0 ? (float)e->hp / (float)e->hpMax : 0.0f;
-                        static_cast<BattleHpBar*>(_enemyHpBar)->setPercent(frac, false);
-                        printf("BATTLEHPBAR: enemy slot 1 %lld/%lld -> fill %.3f\n", e->hp, e->hpMax, frac);
-                    }
-                }
-            }
-            else
-                printf("BATTLEHPBAR: the layout has no `monster_hp_gage` row -- the enemy HP bar is not built\n");
-        }
-        // The field actors: the tile input's animation bridge, given the field units this build just made. The
-        // client side is `BattleCharacter` over an `EdgeAnime`; `BattleActors.h` has the mapping and the staged rule.
-        _battleActors = std::make_unique<BattleActors>();
-        for (const auto& entry : fieldUnitPtrs)
-            _battleActors->addActor(entry.first, entry.second, party[(std::size_t)entry.first - 1].name,
-                                    party[(std::size_t)entry.first - 1].masterId);
-        // The dash's reference: every enemy actor built earlier in this branch is registered, so an issued action
-        // has a destination (`getAttackMovePosition`); `firstTarget()` skips the dead.
-        for (const auto& [slot, sprite] : _enemySprites)
-        {
-            // The move data comes from the STATE -- the one home the parts row's columns reach.
-            const BattleUnitState* es = _battleState ? _battleState->enemySlot(slot) : nullptr;
-            _battleActors->addTarget(slot, sprite, es && !es->name.empty() ? es->name.c_str() : "enemy",
-                                     es ? es->attackMoveType : 1, es ? es->moveSpeed : 0,
-                                     es ? es->moveOffset : std::string());
-        }
-        printf("BATTLEACTOR: %zu field unit(s) registered -- attack flicks and ability picks drive their CGS\n",
-               _battleActors->count());
-        // The client's death SEs (0x2f/0x30 on the enemy fade, 103 on the boss-dead flash).
-        _battleActors->setSoundHook(
-            [this](const char* cue, const char* chain) { playRecoveredSe("battle death", cue, chain); });
-        // The boss-dead screen flash: the converted `battle_boss_dead_bg.efkefc` on the full field rect.
-        _battleActors->setEffectHook([this](const std::string& stem, const char* tag) {
-            if (_battleEffects != nullptr)
-                _battleEffects->playStemOnField(stem, tag);
-        });
-        // The client's state 0x30 waits the effect's own end (`BishamonData::getEndFlg()` 0x1e3e4d4); the flash
-        // reports its end so the host never has to guess a duration. No flash -> ended, so it cannot stall.
-        _battleActors->setEffectEndedHook(
-            [this] { return _battleEffects == nullptr || _battleEffects->bossDeadEffectEnded(); });
-
-        // The skill-effect layer and its first consumer -- Rain's LB: the callback fires when the ISSUED action's
-        // CGS starts; the walk is the client's (`F_LIMITBURST_MST` `5A8SmwyC` -> group -> segments -> `F_EFFECT_MST`).
-        _battleEffects = std::make_unique<BattleEffects>();
-        _battleEffects->setCanvas(battleField);  // the SHAKE offsets this node: the theater, not the UI
-        _battleEffects->setDesignSize(W, H);
-        // Placement 2's rects: the client's switch uses the TARGET side's half of `BattleManager::getFieldRect`
-        // (`getPlayerFieldRect`/`getEnemyFieldRect`); the layout's `field_area` is that base, and the enemy is left.
-        if (_ui != nullptr)
-        {
-            ax::Rect field;  // the resolved row, y-up: origin.y is the row's BOTTOM edge in the 960 canvas
-            if (_ui->layoutRect("field_area", field))
-            {
-                // The client's field rect is NOT the row: `initializeChild` (0x1af20e4-0x1af2154) stores
-                // `Rect(0, 0, w, y + h)` from the y-down row: the origin down to its bottom edge, split on x per side.
-                const ax::Rect full(0.0f, field.origin.y, field.size.width, LH - field.origin.y);
-                ax::Rect enemyUnit;
-                const float fullMidX = full.origin.x + full.size.width * 0.5f;
-                const bool enemyLeft = _battleActors != nullptr && _battleActors->targetRect(1, true, enemyUnit) &&
-                                       (enemyUnit.origin.x + enemyUnit.size.width * 0.5f) < fullMidX;
-                const float halfW    = full.size.width * 0.5f;
-                const ax::Rect enemy(enemyLeft ? full.origin.x : full.origin.x + halfW, full.origin.y, halfW,
-                                     full.size.height);
-                const ax::Rect ally(enemyLeft ? full.origin.x + halfW : full.origin.x, full.origin.y, halfW,
-                                    full.size.height);
-                _battleEffects->setFieldRects(full, enemy, ally);
-                printf("BATTLEFX: the target (enemy) is on the layout's %s half\n", enemyLeft ? "LEFT" : "RIGHT");
-            }
-            else
-                printf(
-                    "BATTLEFX: the battle layout has no resolvable `field_area` row -- placement-2 effects stay "
-                    "skipped\n");
-        }
-
-        // The views' bridges, wired HERE because they need the actors: `BattleTurn` announces, the actors own
-        // positions and the pipeline. The gate is `checkTurn`'s pending-VFX/damage term (0x1bab314's repair).
-        if (_battleActors)
-        {
-            BattleTurn::setActionGate([this](int side) { return _battleActors->actionsSettled(side); });
-            // The pin: a dead enemy stands while hits are still scheduled for it (operator-observed).
-            BattleActors::PendingForFn pin = [this](bool enemy, int slot) {
-                return _battleEffects ? _battleEffects->pendingHitsFor(enemy, slot) : 0;
-            };
-            _battleActors->setPendingHitsFor(std::move(pin));
-            // The ordinary per-turn banner at the player turn's end: `exitTurn(2)` tail-calls `showTurnResult(0,0)`,
-            // and the chain count is 0 until the chain model lands, so the damage-only banner shows.
-            BattleTurn::setTurnResultHook([this]() {
-                if (_battleState == nullptr)
-                    return;
-                // Preserve the last turn's result for the battle-end path; the per-turn show resets the accumulator
-                // immediately after (the client's ArchieveTurnMaxResultInfo is the battle-end source).
-                _lastTurnDamage = _battleState->turnDamage();
-                _lastTurnChain  = 0;
-                if (_turnResult != nullptr && _lastTurnDamage > 0)
-                    _turnResult->show(_lastTurnDamage, _lastTurnChain);
-                _battleState->resetTurnDamage();
-            });
-            BattleTurn::setTurnInit([this](int side) {
-                if (_battleActors)
-                    _battleActors->turnInit(side);
-                // `initTurn` also clears the per-turn command state, so the DIMMED tiles un-dim here -- the
-                // client's own reset point (`MissionBattleManager::updateUnitPanel(bool)` runs after it).
-                refreshPartyTiles();
-            });
-            // The end gates: `isBattleEnd` 0x1b0ac7c reads the playing-VFX count (`BishamonDataList::getCount(true)`),
-            // the damage count (`DamageList::getCount()`) and the live item count (`BattleItemList::getCount()`).
-            BattleTurn::CountFn vfx, dmg;
-            if (_battleEffects)
-            {
-                vfx = [this] { return _battleEffects->pendingEffectCount(); };
-                dmg = [this] { return _battleEffects->pendingHitCount(); };
-            }
-            BattleTurn::setPendingGates(std::move(vfx), std::move(dmg), [this] {
-                int live = 0;
-                for (const BattleChest* box : _battleItems)
-                    if (box != nullptr && box->isEnable())
-                        ++live;
-                return live;
-            });
-            // The AI's decision, ISSUED: `skill` 3, `attack` 0, `guard` 1. An enemy guard is NOT an AI action --
-            // `F_AI_MST` has no `guard`; it is the fallback `setDefaultAction` 0x1bf4238 (AT 1 when it cannot attack).
-            BattleTurn::setEnemyIssue(
-                [this](int enemySlot, const std::string& action, long long skillId, int targetSlot) {
-                if (!_battleActors)
-                    return false;
-                // `getActiveBattleStartAbility()` (vcall `+0x1530`) collapses `MonsterUnit::getActionWait` to 1.
-                bool startAbility = false;
-                for (const BattleUnitState& e : _battleState->enemies())
-                    if (e.slot == enemySlot)
-                        startAbility = e.battleStartActive;
-                if (action == "attack")
-                    return _battleActors->issueEnemy(enemySlot, 0, targetSlot, 0, startAbility);
-                if (action == "skill")
-                    return _battleActors->issueEnemy(enemySlot, 3, targetSlot, skillId, startAbility);
-                else if (action == "guard")
-                {
-                    // `BattleUnit+0x3ad` on the enemy side: the AI's guard is its `initAction`.
-                    for (BattleUnitState& e : _battleState->enemiesRef())
-                        if (e.slot == enemySlot)
-                            e.guarding = true;
-                    return _battleActors->issueEnemy(enemySlot, 1, targetSlot, 0, startAbility);
-                }
-                else
-                    printf(
-                        "TURN:   the AI chose `%s` -- no actor path for it (the client's states 9/10 are the "
-                        "unit's own wait/turn-end; the host's actors have no such action)\n",
-                        action.c_str());
-                return false;  // no actor path for this action name: the caller must not wait on a pipeline
-            });
-            printf(
-                "TURN: view bridges wired -- the action-pipeline gate (`actionsSettled`) and the turn-init "
-                "repair (`checkPosition` 0x1bab314)\n");
-        }
-        _battleEffects->prepare();  // load the chosen runtime now, not on the first LB
-        // The A/B viewer's two buttons (D-11, dev only): one subject, one spawn point, one clock. OFF BY DEFAULT --
-        // a dev instrument must be asked for; it defaulted to "1" once and then sat on every battle screen.
-        if (std::atoi(envStr("PROBE_DEVFX", "0").c_str()) != 0)
-        {
-            _devFx = DevFxPanel::create(_battleEffects.get(), battleCanvas, W, LH,
-                                        envStr("PROBE_FX_STEM", "wm_1007_cure2_front"));
-            // The canvas owns it (it draws in the canvas's 960-tall space), so the scene graph holds it.
-            if (_devFx != nullptr)
-                battleCanvas->addChild(_devFx, 60);
-        }
-        // The headless trigger, the panel's own `PROBE_UI_ACT`: `PROBE_DEVFX_FIRE=<frame>:<arm>`
-        // (1 = BMB, 2 = EFK) so one run fires exactly one arm and a capture pair diffs the two.
-        if (_devFx != nullptr)
-            if (const char* d = std::getenv("PROBE_DEVFX_FIRE"))
-            {
-                int f = 0, arm = 0;
-                if (std::sscanf(d, "%d:%d", &f, &arm) == 2)
-                {
-                    _devFx->fireAtFrame(f * 1000 + arm);
-                    printf("DEVFX: scheduled frame %d -> arm %d (%s)\n", f, arm, arm == 1 ? "BMB" : "EFK");
-                }
-                else
-                    printf("DEVFX: PROBE_DEVFX_FIRE '%s' is not <frame>:<arm> -- ignored\n", d);
-                fflush(stdout);
-            }
-        // The guard's effect (`initAction` case 1, 0x1bbbbc8): group 9000170 on its own rect, SIDE-AGNOSTIC --
-        // neither `initAction` nor `initMove` is overridden by any class, so a monster's AT 1 runs this block too.
-        _battleActors->onGuardEffect = [this](int slot, bool isEnemy, const ax::Rect& rect) {
-            if (_battleEffects == nullptr)
-                return;
-            const int n = _battleEffects->playGroupOnRect(9000170, rect, isEnemy ? "guard (enemy)" : "guard");
-            printf("BATTLE: %s %d guard effect -- group 9000170 ('Gard') on its own rect (%d segment(s))\n",
-                   isEnemy ? "enemy" : "slot", slot, n);
-            fflush(stdout);
-        };
-        _battleActors->onActionStart = [this](bool casterIsEnemy, int slot, long long skillId, int reserveCmd,
-                                              int /*cgsId*/, int phase, bool targetIsEnemy, int targetSlot,
-                                              const ax::Rect& casterRect, const ax::Rect& targetRect) {
-            if (_battleEffects == nullptr)
-                return;
-            // This callback fires ONCE PER `@` PHASE (the actor replays its CGS per phase), so the phase goes to the
-            // effect layer and only that phase's segments and damage divisions are scheduled.
-            _battleEffects->setActivePhase(phase);
-            if (!casterIsEnemy && (slot < 1 || static_cast<std::size_t>(slot) > _partyUnitIds.size()))
-                return;
-            // The damage record needs the skill's attack type and element mask; the hit callback carries no skill id,
-            // so the action start stamps them for the hits that follow.
-            _auxSkillId     = skillId;
-            _auxCasterEnemy = casterIsEnemy;
-            _auxActionType  = reserveCmd;  // the record's `getActionType()` (6 = the limit command)
-            // `BattleUnit::addReceivedActionInfo` 0x1bca790, called per target from `procCommand`: the TARGET records
-            // what it received (attacker, action type, the skill's `skillType`). Once per action, not per phase.
-            if (phase == 0 && _battleState != nullptr)
-            {
-                BattleUnitState* rec =
-                    targetIsEnemy ? _battleState->enemySlot(targetSlot) : _battleState->playerSlot(targetSlot);
-                if (rec != nullptr)
-                {
-                    const MonsterSkillRow ms = monsterSkillRow(skillId);
-                    const int family = casterIsEnemy ? 3 : (reserveCmd >= 0 && reserveCmd <= 6 ? reserveCmd : 0);
-                    // A player's skill is not a monster row: the same `yjY4GK3X` column lives on the magic/ability
-                    // rows. The basic attack (skill 0) is the attack kind by definition.
-                    int kind = ms.found ? ms.skillType : (skillId == 0 ? 1 : 0);
-                    if (!casterIsEnemy && !ms.found && skillId != 0)
-                    {
-                        const SkillEffectRow pe = reserveCmd == 2 ? magicEffectRow(skillId) : abilityEffectRow(skillId);
-                        if (pe.found)
-                            kind = pe.skillType;
-                    }
-                    rec->receivedActions.push_back(BattleUnitState::ReceivedAction{family, kind, skillId});
-                    printf("BATTLEAI: received action recorded on %s %d: family %d, skillType %d, skill %lld\n",
-                           targetIsEnemy ? "enemy" : "party", targetSlot, family, kind, skillId);
-                }
-            }
-            // ---- an enemy's action: the same pipeline the player's takes (dash -> action CGS -> this callback),
-            // with the skill EFFECT (`5A8SmwyC`) and the hit SCHEDULE built below in this same block.
-            if (casterIsEnemy)
-            {
-                const BattleUnitState* atk = _battleState ? _battleState->enemySlot(slot) : nullptr;
-                const BattleUnitState* tgt = _battleState ? _battleState->playerSlot(targetSlot) : nullptr;
-                // A SELF/ally action (`targetSlot == 0`, the AI's actTarget 1/4): no party destination. The skill's
-                // effect plays at the caster and a pt=3 row applies its status tokens to the CASTER.
-                if (atk != nullptr && targetSlot == 0 && skillId != 0)
-                {
-                    const MonsterSkillRow ms = monsterSkillRow(skillId);
-                    if (!ms.found)
-                    {
-                        printf("BATTLEDMG: the enemy's self action names skill %lld, which has NO fixture row\n",
-                               skillId);
-                        return;
-                    }
-                    if (ms.processType == 3)
-                    {
-                        const std::vector<std::string> toks = clientdata::splitOn(ms.param, ',');
-                        const int applied = applyStatusTokens(_battleState->buffs(true, slot), toks, 0, false, slot);
-                        printf("BATTLEBUFF: SELF cast %lld '%s' applied %d status term(s) to the caster\n", ms.id,
-                               ms.nameJp.c_str(), applied);
-                        _battleState->refreshVitals();
-                    }
-                    showSkillBanner(ms.nameJp, true);
-                    const SkillEffectRow fx =
-                        parseSkillEffectRecord(ms.id, atk->name, ms.effectFrame, ms.damageFrame, std::string(),
-                                               std::to_string(ms.processType), ms.param, "self action");
-                    const int scheduled = _battleEffects->playMonsterSkill(fx, "self action " + std::to_string(ms.id),
-                                                                           casterRect, casterRect, 0, 0,
-                                                                           /*casterIsEnemy=*/true, slot, 0);
-                    printf("BATTLEFX: %d effect(s) scheduled for the self action at the caster\n", scheduled);
-                    return;
-                }
-                if (atk == nullptr || tgt == nullptr)
-                {
-                    if (logx::once(std::string("battle_state_slot_") + std::to_string(slot) + "_" +
-                                   std::to_string(targetSlot)))
-                        logx::emit(logx::Cat::Content, logx::Level::Error, "content.missing",
-                                   logx::fmt("BATTLEDMG: enemy slot %d or party slot %d is not in the state -- "
-                                             "no damage",
-                                             slot, targetSlot),
-                                   {{"logical", std::to_string(slot)},
-                                    {"target", std::to_string(targetSlot)},
-                                    {"kind", "slot"}});
-                    return;
-                }
-                // ---- which record: a monster's basic ATTACK does not go through a skill row -- its effect and damage
-                // sit on `F_MONSTER_PARTS_MST` (0x1b65968 / 0x1b657cc), coefficient 100.0f; skills use their own table.
-                std::string effectFrame, damageFrame, coefTok = "100", skillParam, what;
-                int processType    = 1;
-                long long recordId = 0;
-                // The drain (pt=25) -- the row's own shape (`HostData::drainParams`): absorb %, coefficient, a 1..100
-                // chance. The arm computes `calcAttack` and `calcMagic` and picks on vtable +0x15f8; we use ATTACK.
-                int drainAbsorb = 0;  // > 0 makes the hit a drain (the caster heals this % of the damage)
-                // The action's attack type (`Isb1GDe2`): `getCalcDmgType` 0x1b451b4 maps 1 -> {1}, 2 -> {2}, 3 ->
-                // {1,2}, else {}. The basic attack is action type 0, whose constant is {1}, so it starts known.
-                int actionAttackType       = 1;
-                bool actionAttackTypeKnown = true;
-                // the skill row's OWN element CSV, so the enemy's mask follows `getActElemsCsv`
-                // exactly as the player's does. The no-skill basic has no row and keeps the base mask.
-                std::string enemyElementCsv;
-                bool enemyHaveElementCsv = false;
-                if (skillId == 0)
-                {
-                    _actionAttackType      = 1;  // the no-skill basic is physical (`actionAttackType`'s own default)
-                    _actionAttackTypeKnown = true;
-                    effectFrame            = atk->attackEffectFrame;
-                    damageFrame            = atk->attackDamageFrame;
-                    recordId               = atk->unitId;
-                    what                   = "its unit's own attack record (`MonsterPartsMst` 5A8SmwyC / a9DvZ70c)";
-                    printf(
-                        "BATTLEDMG: enemy slot %d '%s' ATTACK (no skill) -- %s = '%s' / '%s'; coefficient: the "
-                        "client's attack default 100.0f (`getDefaultAttackCoefficient`), no skill row involved\n",
-                        slot, atk->name.c_str(), what.c_str(), effectFrame.c_str(), damageFrame.c_str());
-                }
-                else
-                {
-                    const MonsterSkillRow ms = monsterSkillRow(skillId);
-                    if (!ms.found)
-                    {
-                        printf(
-                            "BATTLEDMG: enemy slot %d '%s' acted with skill %lld, which has NO fixture row -- the "
-                            "value stays uncomputed\n",
-                            slot, atk->name.c_str(), skillId);
-                        return;
-                    }
-                    actionAttackType       = ms.attackType;  // the generated column is always emitted; an absent
-                    _actionAttackType      = actionAttackType;
-                    _actionAttackTypeKnown = true;
-                    // value reads 0, which maps to category 4 like the client
-                    enemyElementCsv     = ms.elementCsv;
-                    enemyHaveElementCsv = ms.haveElementCsv;
-                    if (ms.processType != 1 && ms.processType != 25)
-                    {
-                        printf(
-                            "BATTLEDMG: enemy skill %lld '%s' is process type %d -- the host implements pt=1 and "
-                            "pt=25 (the drain) (`battle_ui.md`), so the value stays uncomputed (and with it the "
-                            "whole schedule: the effect and the hits are one call)\n",
-                            ms.id, ms.nameJp.c_str(), ms.processType);
-                        return;
-                    }
-                    if (ms.processType == 25)
-                    {
-                        // The drain. The arm (pt=25 entry 0x1b90f14) rolls 1..100 against token[2] and, on a pass,
-                        // uses token[1] as the coefficient; it picks ATK vs MAGIC on vtable +0x15f8 -- we take ATTACK.
-                        int absorb = 0, chance = 100;
-                        float dcoef = 100.0f;
-                        std::string dnote;
-                        if (!drainParams(ms.param, absorb, dcoef, chance, dnote))
-                        {
-                            printf("BATTLEDMG: enemy skill %lld '%s' is pt=25 but %s -- nothing computed\n", ms.id,
-                                   ms.nameJp.c_str(), dnote.c_str());
-                            return;
-                        }
-                        const int roll = damageDraw1To100();
-                        printf(
-                            "BATTLEDMG: enemy skill %lld '%s' is the DRAIN (pt=25): %s; roll %d vs chance %d "
-                            "-> %s (spine: ATTACK -- the client's own selector is a virtual the host does not "
-                            "read)\n",
-                            ms.id, ms.nameJp.c_str(), dnote.c_str(), roll, chance,
-                            roll <= chance ? "PASS" : "NO EFFECT");
-                        drainAbsorb = roll <= chance ? absorb : 0;
-                        if (drainAbsorb > 0)
-                        {
-                            // The coefficient rides the ordinary `di`/`coefTok` path below.
-                            coefTok = std::to_string(dcoef);
-                        }
-                        else
-                        {
-                            printf(
-                                "BATTLEDMG: the drain's roll failed -- the value stays 0 (the record's effect "
-                                "still plays)\n");
-                            coefTok = "0";
-                        }
-                    }
-                    effectFrame = ms.effectFrame;
-                    damageFrame = ms.damageFrame;
-                    processType = ms.processType;
-                    skillParam  = ms.param;
-                    recordId    = ms.id;
-                    what        = "skill " + std::to_string(ms.id) + " '" + ms.nameJp + "'";
-                    showSkillBanner(ms.nameJp, true);  // the enemy's name plate (`battle_skill_enemy.png`)
-                }
-                if (!skillParam.empty())  // a skill's token[6]; a basic attack keeps its default 100
-                {
-                    std::size_t start = 0;
-                    for (int n = 0; n <= 6 && start <= skillParam.size(); ++n)
-                    {
-                        const std::size_t comma = skillParam.find(',', start);
-                        const std::string piece =
-                            skillParam.substr(start, comma == std::string::npos ? std::string::npos : comma - start);
-                        if (n == 6)
-                        {
-                            coefTok = piece;
-                            break;
-                        }
-                        if (comma == std::string::npos)
-                            break;
-                        start = comma + 1;
-                    }
-                }
-                DamageInputs di;
-                // The status terms, through the one helper whose shape is read (BattleBuffs.h):
-                // `getTotalUnitAtk` 0x1bd4e34 reads the attacker's buff percent; `calcMagic` 0x1b27f50 the defender's.
-                di.atk = statTotalWithBuffs(
-                    statBase(*atk, 0), statBase(*atk, 0),
-                    static_cast<float>(_battleState->buffs(atk->enemy, atk->slot).atkUpPer()) + atk->reviseAtkPer +
-                        // The stat total's passive terms (`statUpPer`, BattlePassives.h): list 1 is the stat
-                        // percent; the EQUIP/tribe/element terms and the NVP floor are named, not built.
-                        atk->passives.passiveStatTotal(0, atk->tribeCsv, atk->nvType, equipForPassive(*atk)),
-                    _battleState->buffs(atk->enemy, atk->slot).atkUp(), static_cast<long long>(atk->reviseAtkAdd),
-                    // The equipment term the client adds OUTSIDE this getter, and the two percents on its flat
-                    // (`getOneHandOrTwoHandsStatsuUpPer(3,1)`, `getDualWieldStatusupPer(3,1)`; BattleBuffs.h).
-                    atk->atkEquip, static_cast<float>(atk->atkEquipPer), static_cast<float>(atk->atkEquipPer2),
-                    badStatePer(*atk));
-                di.def = statTotalWithBuffs(
-                    statBase(*tgt, 1), statBase(*tgt, 1),
-                    static_cast<float>(_battleState->buffs(tgt->enemy, tgt->slot).defUpPer()) + tgt->reviseAtkPer +
-                        tgt->passives.passiveStatTotal(1, tgt->tribeCsv, tgt->nvType, equipForPassive(*tgt)),
-                    _battleState->buffs(tgt->enemy, tgt->slot).defUp(), static_cast<long long>(tgt->reviseAtkAdd),
-                    tgt->defEquip,
-                    badStatePer(*tgt));  // DEF takes only the client's list-99 equip percent, which is unmodelled
-                di.ignoreDefPer    = atk->reviseDefDownPer;  // the ACTING (monster) unit's action status
-                di.isIgnoreDef     = atk->ignoreDefAction;   // pt=21's arm only (see BattleState.h)
-                di.reviseDamagePer = atk->reviseDamagePer;
-                // `BattleUnit::getDamageUpPer()` 0x1bcaebc: buff + passive + FIELD, but the first two are 8-byte
-                // stubs returning 0.0f (0x1b87408 / 0x1c1b760), so FIELD is the only nonzero input -- physics here.
-                di.damageUpPer =
-                    fieldDamageUpPer(/*isPlayer=*/!atk->enemy,
-                                     static_cast<int>(damageCategory(actionAttackType, actionAttackTypeKnown)));
-                if (di.damageUpPer != 0)
-                    printf(
-                        "BATTLEDMG: damageUpPer %d -- the FIELD's own term (its buff/passive halves are 0.0f "
-                        "stubs in this build)\n",
-                        di.damageUpPer);
-                // the mask merges (types 1/3) or replaces (type 2/other) with the SKILL ROW's own CSV; the
-                // no-skill basic has no row and keeps the base. The FAMILY follows its type.
-                const std::vector<int> atkElems =
-                    actElemMask(elementMaskOf(*atk, _battleState->buffs(atk->enemy, atk->slot)), enemyElementCsv,
-                                enemyHaveElementCsv, actionAttackTypeKnown ? actionAttackType : 1);
-                const int enemyElemType = actionAttackTypeKnown ? actionAttackType : 1;
-                _actionElements         = atkElems;
-                // Element resist: the buff half (`getAddElements`, ids 86+e) merged with the skill's CSV by
-                // `actElemMask`; the EQUIPMENT half is absent because an enemy has none (`getActElemsCsv` 0x1befbf4).
-                {
-                    di.elementResistPer =
-                        elementResistPer(atkElems, enemyElemType, _battleState->buffs(tgt->enemy, tgt->slot));
-                    // The enemy SKILL path's element trace (the basic one above prints only non-zero too): without
-                    // this a zero resist is indistinguishable from "no element reached the calculation".
-                    if (enemyHaveElementCsv)
-                        printf(
-                            "BATTLEDMG: enemy skill element csv '%s' -> %zu element(s) (type %d); target %s%d "
-                            "resist %d\n",
-                            enemyElementCsv.c_str(), atkElems.size(), enemyElemType,
-                            tgt->enemy ? "enemy " : "party slot ", tgt->slot, di.elementResistPer);
-                    if (di.elementResistPer != 0)
-                        printf(
-                            "BATTLEDMG: elementResistPer %d over %zu attacker element(s) (type %d) -- a resistance is "
-                            "NEGATIVE\n",
-                            di.elementResistPer, atkElems.size(), enemyElemType);
-                    // The element coefficient: buff third (ids 279/287/295/303 (+5032/5040)) and passive third
-                    // (lists 91-94), by `elementCoefficientPer` (BattleBuffs.h); FIELD third and overdrive are named.
-                    di.elementCoefficientPer =
-                        elementCoefficientPer(atkElems, enemyElemType, _battleState->buffs(atk->enemy, atk->slot),
-                                              atk->passives) +
-                        fieldElementCoefficient(atkElems, /*isPlayer=*/!atk->enemy,
-                                                /*magic=*/enemyElemType == 2);
-                    if (di.elementCoefficientPer != 0)
-                        printf("BATTLEDMG: elementCoefficientPer %d over %zu element(s), attack type %d\n",
-                               di.elementCoefficientPer, atkElems.size(), enemyElemType);
-                }
-                di.coefficient = static_cast<float>(std::atof(coefTok.c_str()));
-                di.weapon      = weaponFluctuation(*atk);  // the equipped item's own fluctuation range
-                // `BattleCalc::applyLbDamageUp` 0x1b27550 gates on the ACTION TYPE 6 (or the active skill's +0x40)
-                // and applies the percent ADDITIVELY; the host's LB test is its cued command 6 (`_pickedCmd`).
-                const int cuedCmd = _actionIcons ? _actionIcons->command(slot) : 0;
-                applyLbDamageUpPer(di, _battleState->buffs(atk->enemy, atk->slot), atk->passives,
-                                   /*isPlayer=*/!atk->enemy, cuedCmd, atk->reserveCmd);
-                // Break pair -- lists 95/96, only if `targetIsBreak()` (+0x6f0/+0x6f4/+0x6f8, vtable+0x8b0) -- a PROBE.
-                {
-                    const int cat       = static_cast<int>(damageCategory(actionAttackType, actionAttackTypeKnown));
-                    di.breakDamageUpPer = atk->passives.breakDamageUpPer(cat);
-                    di.breakTakenDamageUpPer = tgt->passives.breakTakenDamageUpPer(cat);
-                    di.targetIsBreak         = tgt->broken;
-                    // The passive model's coefficient gate -- computed and PRINTED, not applied: the family it
-                    // feeds needs the host's action-type model; it would be 0.
-                    {
-                        const int passCoef = atk->passives.coefficientUp(
-                            /*skillId=*/reserveCmd == 0 ? 0 : 0, /*processType=*/processType, /*attackType=*/0,
-                            /*isLb=*/cuedCmd == 6, /*b2=*/false, /*attackTypeKnown=*/false);
-                        if (passCoef != 0)
-                            printf(
-                                "BATTLEDMG: the passive model's coefficient gate yields %d for this action -- "
-                                "COMPUTED, not applied (the coefficient family waits on the host's action type)\n",
-                                passCoef);
-                    }
-                    if (di.breakDamageUpPer || di.breakTakenDamageUpPer)
-                        printf(
-                            "BATTLEDMG: break terms -- attacker up %d + target taken %d (category %d); the "
-                            "client's `targetIsBreak` gate is a PROBE (its gauge is unmodelled) -> %s\n",
-                            di.breakDamageUpPer, di.breakTakenDamageUpPer, cat,
-                            di.targetIsBreak ? "APPLIED" : "not applied");
-                }
-                // `equipDamageChangePer` -- the target's equip-damage buffs, MEANED over the attacker's weapon
-                // categories (see BattleState.h). 0 for any enemy attacker, by the client's own stub.
-                di.equipDamageChangePer = equipDamageChangePer(*atk, _battleState->buffs(tgt->enemy, tgt->slot));
-                if (di.equipDamageChangePer != 0)
-                    printf(
-                        "BATTLEDMG: equipDamageChangePer %d (the target's equip-damage buffs, meaned over the "
-                        "attacker's weapon categories)\n",
-                        di.equipDamageChangePer);
-                di.level = atk->level;
-                applyCoefficientFamily(di, _battleState->buffs(atk->enemy, atk->slot), atk->passives, /*skillId=*/0,
-                                       processType, /*attackType=*/0, /*attackTypeKnown=*/false, cuedCmd == 6);
-                // The crit rider -- `procAttack` rolls once per (action,target) BEFORE the formula:
-                // `getRandom(1,100) <= getTotalCriticalPer(target)` (0x1bc3d90); only the basic attack takes it.
-                const int critChance = static_cast<int>(criticalChancePer(atk->passives, atk->reviseCritical));
-                if (skillId == 0 && critChance != kBaseCriticalChance)
-                    printf("BATTLEDMG: critical chance %d (base %d + reviseCritical %.2f + passives %d, cap 70)\n",
-                           critChance, kBaseCriticalChance, atk->reviseCritical, atk->passives.criticalUpPer());
-                const bool critical = skillId == 0 && damageDraw1To100() <= critChance;
-                // The target's guard comes from the ICONS' cue -- `BattleUnitState::reserveCmd` has no writer.
-                const bool tgtGuards = tgt->guarding;  // `BattleUnit+0x3ad` -- see BattleState.h
-                long long total =
-                    applyPostFormula(damageCalc(di), *atk, *tgt, atkElems, enemyElemType, actionAttackTypeKnown,
-                                     _battleState->buffs(atk->enemy, atk->slot).dmgUpPer(), tgtGuards, "action");
-                if (critical)
-                {
-                    total = criticalDamage(total);
-                    printf("BATTLEDMG: CRIT (roll <= %d, procAttack 0x1bc3d90) -> %lld\n", critChance, total);
-                }
-                printf(
-                    "BATTLEDMG: enemy slot %d '%s' -- %s (pt=%d, coefficient %s) -> %lld against party slot "
-                    "%d '%s'\n",
-                    slot, atk->name.c_str(), what.c_str(), processType, coefTok.c_str(), total, targetSlot,
-                    tgt->name.c_str());
-                // The record, through the SAME driver: the fixture's monster-skill columns are the skill tables'
-                // shape (`5A8SmwyC` / `a9DvZ70c` / process type / param CSV), so `parseSkillEffectRecord` reads them.
-                const SkillEffectRow fx =
-                    parseSkillEffectRecord(recordId, atk->name, effectFrame, damageFrame, std::string(),
-                                           std::to_string(processType), skillParam, what);
-                printf("BATTLEFX: %s -> %s\n", what.c_str(), fx.why.c_str());
-                // The value goes WITH the schedule: the shared `_actionDamage` is the player's action-start
-                // window and is not touched here -- two same-side actions each hand their own total to their hits.
-                const std::string tag = skillId == 0 ? std::string("enemy attack (parts row)")
-                                                     : ("monster skill " + std::to_string(recordId));
-                const int scheduled   = _battleEffects->playMonsterSkill(
-                    fx, tag, casterRect, targetRect, targetSlot, total, /*casterIsEnemy=*/true, /*casterSlot=*/slot,
-                    /*absorbPercent=*/drainAbsorb, _actionElements);
-                printf(
-                    "BATTLEFX: %d effect(s) scheduled for the monster's action; its hits land on party slot %d "
-                    "on the record's own frames (a9DvZ70c='%s')\n",
-                    scheduled, targetSlot, damageFrame.c_str());
-                return;  // the player-side block below owns the player's commands only
-            }
-            // The damage value is computed at the action's start from the state's own ATK/DEF by the client's
-            // arithmetic (`DamageCalc`, wrapper 0x1b27118); each division then splits it by the record's percentages.
-            _actionDamage = 0;
-            _actionElements.clear();
-            const BattleUnitState* atk = _battleState ? _battleState->playerSlot(slot) : nullptr;
-            const BattleUnitState* tgt = _battleState ? _battleState->enemySlot(1) : nullptr;
-            // The coefficient, per process type, from the row's `Ha9G5sCS` column: pt 1 (physical, and the LB
-            // family) -> token[6]. Others are mapped but not ported; pt 2 is a RECOVER path (0x1b910c8).
-            if (atk == nullptr || tgt == nullptr)
-            {
-                printf("BATTLEDMG: no battle state for slot %d or the enemy -- the damage stays the fixture\n", slot);
-            }
-            else
-            {
-                DamageInputs di;
-                // The status terms (see the enemy-side block above for the read).
-                di.atk = statTotalWithBuffs(
-                    statBase(*atk, 0), statBase(*atk, 0),
-                    static_cast<float>(_battleState->buffs(atk->enemy, atk->slot).atkUpPer()) + atk->reviseAtkPer +
-                        // the stat-up list-1 term -- the reader's full note sits at the enemy site
-                        atk->passives.passiveStatTotal(0, atk->tribeCsv, atk->nvType, equipForPassive(*atk)),
-                    _battleState->buffs(atk->enemy, atk->slot).atkUp(), static_cast<long long>(atk->reviseAtkAdd),
-                    // The equipment flat + its two percents; the reader sits at the enemy site.
-                    atk->atkEquip, static_cast<float>(atk->atkEquipPer), static_cast<float>(atk->atkEquipPer2),
-                    badStatePer(*atk));
-                di.def = statTotalWithBuffs(
-                    statBase(*tgt, 1), statBase(*tgt, 1),
-                    static_cast<float>(_battleState->buffs(tgt->enemy, tgt->slot).defUpPer()) + tgt->reviseAtkPer +
-                        tgt->passives.passiveStatTotal(1, tgt->tribeCsv, tgt->nvType, equipForPassive(*tgt)),
-                    _battleState->buffs(tgt->enemy, tgt->slot).defUp(), static_cast<long long>(tgt->reviseAtkAdd),
-                    tgt->defEquip, badStatePer(*tgt));  // DEF's list-99 equip percent is unmodelled
-                // `getIgnoreDefPer()` forwards to `BattleActionStatus::getReviseDefDownPer()` (0x1beec3c ->
-                // [[unit+0x5e0]]->vtable+0x90 -> 0x1b7cecc, `+0x98`), so it is the ACTING unit's action-status field.
-                di.ignoreDefPer    = atk->reviseDefDownPer;  // the ACTING unit's action status (the forwarder's target)
-                di.isIgnoreDef     = atk->ignoreDefAction;   // pt=21's arm only (see BattleState.h)
-                di.reviseDamagePer = atk->reviseDamagePer;   // `getReviseDamagePer`, additive (DamageCalc.cpp)
-                // `BattleUnit::getDamageUpPer()` 0x1bcaebc: buff + passive + FIELD, but the first two are 8-byte
-                // stubs returning 0.0f (0x1b87408 / 0x1c1b760), so FIELD is the only nonzero input -- physics here.
-                di.damageUpPer = fieldDamageUpPer(/*isPlayer=*/!atk->enemy, /*category=*/1);
-                if (reserveCmd == 0 && di.damageUpPer != 0)  // skills re-compute this below with their own
-                                                             // category; only the basic path owns this value
-                    printf(
-                        "BATTLEDMG: damageUpPer %d -- the FIELD's own term (its buff/passive halves are 0.0f "
-                        "stubs in this build)\n",
-                        di.damageUpPer);
-                // Element resist: the buff half (`getAddElements`, ids 86+e); this BASIC path has no skill row, so
-                // no CSV is merged -- the equipment half is absent because an enemy has no equipment.
-                const std::vector<int> atkElems = elementMaskOf(*atk, _battleState->buffs(atk->enemy, atk->slot));
-                _actionElements                 = atkElems;
-                {
-                    di.elementResistPer = elementResistPer(atkElems, 1, _battleState->buffs(tgt->enemy, tgt->slot));
-                    if (di.elementResistPer != 0)
-                        printf(
-                            "BATTLEDMG: elementResistPer %d over %zu attacker element(s) (type 1) -- a resistance is "
-                            "NEGATIVE\n",
-                            di.elementResistPer, atkElems.size());
-                    // The element coefficient: buff third (ids 279/287/295/303 (+5032/5040)) and passive third
-                    // (lists 91-94) via `elementCoefficientPer` (BattleBuffs.h); its FIELD third is named there.
-                    di.elementCoefficientPer =
-                        elementCoefficientPer(atkElems, 1, _battleState->buffs(atk->enemy, atk->slot), atk->passives) +
-                        fieldElementCoefficient(atkElems, /*isPlayer=*/!atk->enemy, /*magic=*/false);
-                    if (di.elementCoefficientPer != 0)
-                        printf("BATTLEDMG: elementCoefficientPer %d over %zu element(s), attack type 1\n",
-                               di.elementCoefficientPer, atkElems.size());
-                }
-
-                if (di.ignoreDefPer != 0)
-                    printf("BATTLEDMG: ignoreDefPer %d -- the acting unit's action status (getReviseDefDownPer)\n",
-                           di.ignoreDefPer);
-                // the weapon term: `getWeaponFluctuation` -- the equipped item's `hitRange` bounds
-                // (`min + rand % (max-min+1)`), or 100 when none carries one; the jump twin is a `mov w0,#100` stub.
-                di.weapon         = weaponFluctuation(*atk);
-                const int cuedCmd = _actionIcons ? _actionIcons->command(slot) : 0;
-                applyLbDamageUpPer(di, _battleState->buffs(atk->enemy, atk->slot), atk->passives,
-                                   /*isPlayer=*/!atk->enemy, cuedCmd, atk->reserveCmd);
-                // Break pair -- lists 95/96, only if `targetIsBreak()` (+0x6f0/+0x6f4/+0x6f8, byte +0x1045) -- a PROBE.
-                {
-                    const int cat            = 1;
-                    di.breakDamageUpPer      = atk->passives.breakDamageUpPer(cat);
-                    di.breakTakenDamageUpPer = tgt->passives.breakTakenDamageUpPer(cat);
-                    di.targetIsBreak         = tgt->broken;
-                    if (reserveCmd == 0 &&
-                        (di.breakDamageUpPer || di.breakTakenDamageUpPer))  // skills re-compute with their own category
-                        printf(
-                            "BATTLEDMG: break terms -- attacker up %d + target taken %d (category %d); the "
-                            "client's `targetIsBreak` gate is a PROBE (its gauge is unmodelled) -> %s\n",
-                            di.breakDamageUpPer, di.breakTakenDamageUpPer, cat,
-                            di.targetIsBreak ? "APPLIED" : "not applied");
-                }
-                di.equipDamageChangePer = equipDamageChangePer(*atk, _battleState->buffs(tgt->enemy, tgt->slot));
-                di.level                = atk->level;
-                di.limitExLv            = atk->limitExLv;  // `getUnitLimitExLv` (BattleUnit+0x370) -- the
-                                                           // instance's EX level (re-stats)
-                if (reserveCmd == 0)
-                {
-                    // the basic attack has no skill row, so its process type is 0 -- the gate's all-"0" fallback
-                    // form is the one path that does not depend on it.
-                    applyCoefficientFamily(di, _battleState->buffs(atk->enemy, atk->slot), atk->passives, /*skillId=*/0,
-                                           /*processType=*/0, /*attackType=*/0,
-                                           /*attackTypeKnown=*/false, cuedCmd == 6);
-                    di.coefficient = 100.0f;  // the basic attack's own coefficient (0x1b27118)
-                    // The crit rider (see DamageCalc.h): v9.0.0 rolls it in `procAttack` 0x1bc3d90, once per
-                    // (action,target), BEFORE the formula's own 85..100 draw; `procCommand` skills do not.
-                    const int critChance = static_cast<int>(criticalChancePer(atk->passives, atk->reviseCritical));
-                    if (critChance != kBaseCriticalChance)
-                        printf("BATTLEDMG: critical chance %d (base %d + reviseCritical %.2f + passives %d, cap 70)\n",
-                               critChance, kBaseCriticalChance, atk->reviseCritical, atk->passives.criticalUpPer());
-                    const bool critical  = damageDraw1To100() <= critChance;
-                    const bool tgtGuards = tgt->guarding;
-                    _actionDamage        = applyPostFormula(
-                        monsterDamageOverride(damageCalc(di), *atk, *tgt), *atk, *tgt, atkElems, 1, true,
-                        _battleState->buffs(atk->enemy, atk->slot).dmgUpPer(), tgtGuards, "basic attack");
-                    if (critical)
-                    {
-                        _actionDamage = criticalDamage(_actionDamage);
-                        printf("BATTLEDMG: CRIT (roll <= %d, procAttack 0x1bc3d90) -> %lld\n", critChance,
-                               _actionDamage);
-                    }
-                    printf(
-                        "BATTLEDMG: computed %lld for slot %d vs the enemy (basic attack, coefficient 100 [the "
-                        "client's own]; modifiers 0 -- none is modelled yet)\n",
-                        _actionDamage, slot);
-                }
-                else
-                {
-                    const long long s = slot;
-                    long long rowId   = 0;
-                    SkillEffectRow row;
-                    if (reserveCmd == 6)
-                    {
-                        const UnitView casterV = unitView(_partyUnitIds[static_cast<std::size_t>(slot - 1)]);
-                        rowId                  = casterV.master.limitBurstId;
-                        // the coefficient is per (LB id, LB level) -- `F_LIMITBURST_LV_MST`.
-                        row = limitBurstEffectRow(rowId, casterV.inst.lbLv);
-                    }
-                    else if ((reserveCmd == 2 || reserveCmd == 3) && s < (long long)_pickedSkillId.size())
-                    {
-                        rowId = _pickedSkillId[static_cast<std::size_t>(slot)];
-                        row   = reserveCmd == 2 ? magicEffectRow(rowId) : abilityEffectRow(rowId);
-                    }
-                    // The row's `@` phase count is the action's length in phase-units -- the actor
-                    // replays its CGS that many times and this callback fires once per replay.
-                    if (_battleActors != nullptr)
-                        _battleActors->setActionPhases(casterIsEnemy, slot, row.found ? row.phaseCount : 1);
-                    const int pt = row.processTypeRaw.empty() ? 0 : std::atoi(row.processTypeRaw.c_str());
-                    float coef   = 0.0f;
-                    std::string note;
-                    // The magic arms first (a magic row's phase is one of the mapped magic types), then the
-                    // physical family -- each with its own FORMULA, so a magic total never uses the attack arithmetic.
-                    const bool isMagic = row.found && magicCoefficient(row, coef, note);
-                    const bool isPhys  = !isMagic && row.found && physicalCoefficient(row, coef, note);
-                    // pt=102 supplies the NUMERATOR as a `long long` (0x1b26b44 reads no ATK at all), so its base
-                    // is passed as `di.atk` -- the field's meaning inverted, deliberately, and named in the log line.
-                    long long armBase = 0;
-                    // The arm's own `getTotalDef(1,1,1)` runs on the ATTACKER (x22 = `procCommand`'s first unit
-                    // argument), a DIFFERENT unit from the `def` the formula divides by.
-                    const bool isPt102 =
-                        !isMagic && !isPhys && row.found && attackParamsPt102(row, atk->def, armBase, coef, note);
-                    // the two scripted action-status arms: pt=21 is the attack family (numerator from
-                    // `getTotalAtk(1, actionType==6)`, flag `+0xe8c`); pt=70 reads token[3] as ignore-MDEF.
-                    float pt21Coef = 0.0f, pt70Coef = 0.0f, pt113Coef = 0.0f;
-                    int pt21AtkPer = 0, pt21AtkAdd = 0, pt21DefDown = 0;
-                    int pt70IntlPer = 0, pt70IntlAdd = 0, pt70IgnMdef = 0, pt113IgnMdef = 0;
-                    const bool isPt21  = !isMagic && !isPhys && !isPt102 && row.found &&
-                                         attackParamsPt21(row, pt21Coef, pt21AtkPer, pt21AtkAdd, pt21DefDown, note);
-                    const bool isPt70  = !isMagic && !isPhys && !isPt102 && !isPt21 && row.found &&
-                                         attackParamsPt70(row, pt70Coef, pt70IntlPer, pt70IntlAdd, pt70IgnMdef, note);
-                    const bool isPt113 = !isMagic && !isPhys && !isPt102 && !isPt21 && !isPt70 && row.found &&
-                                         attackParamsPt113(row, pt113Coef, pt113IgnMdef, note);
-                    // The action's element list, published BEFORE the arm dispatch: `getActElemsCsv` is the record's
-                    // own list whatever the process type, and the hit carries it (the absorb gate reads it).
-                    const int actionElemType = row.haveAttackType ? row.attackType : (isMagic ? 2 : 1);
-                    _actionElements = actElemMask(elementMaskOf(*atk, _battleState->buffs(atk->enemy, atk->slot)),
-                                                  row.elementCsv, row.haveElementCsv, actionElemType);
-                    if (isMagic || isPhys || isPt102 || isPt21 || isPt70 || isPt113)
-                    {
-                        di.coefficient = isPt21 ? pt21Coef : (isPt70 ? pt70Coef : (isPt113 ? pt113Coef : coef));
-                        if (isPt102)
-                            di.atk = armBase;
-                        const BattleUnitBuffList& ab = _battleState->buffs(atk->enemy, atk->slot);
-                        const BattleUnitBuffList& tb = _battleState->buffs(tgt->enemy, tgt->slot);
-                        di.intl                      = statTotalWithBuffs(
-                            statBase(*atk, 2), statBase(*atk, 2),
-                            static_cast<float>(ab.intlUpPer()) + atk->reviseAtkPer +
-                                atk->passives.passiveStatTotal(2, atk->tribeCsv, atk->nvType, equipForPassive(*atk)),
-                            ab.intlUp(),
-                            0,  // the astat's INTL add is not in the host's action-status model (named)
-                            atk->magEquip, badStatePer(*atk));
-                        di.mnd = statTotalWithBuffs(
-                            statBase(*tgt, 3), statBase(*tgt, 3),
-                            tb.mndUpPer() + tgt->reviseAtkPer +
-                                tgt->passives.passiveStatTotal(3, tgt->tribeCsv, tgt->nvType, equipForPassive(*tgt)),
-                            tb.mndUp(),
-                            0,                                  // ... nor its MND add
-                            tgt->sprEquip, badStatePer(*tgt));  // the client's list-99 equip percent is unmodelled
-                        di.mdefUpPer       = static_cast<int>(tb.mdefUpPer());  // the client's own float getter
-                        di.reviseDamagePer = atk->reviseDamagePer;
-                        // `BattleUnit::getDamageUpPer()` 0x1bcaebc: buff + passive + FIELD, but the first two
-                        // are 8-byte stubs (0x1b87408 / 0x1c1b760); the FORM follows the damage-type CSV (0x1bcaf28).
-                        const int actionCat = static_cast<int>(damageCategory(row.attackType, row.haveAttackType));
-                        if (!row.haveAttackType)
-                            printf(
-                                "BATTLEDMG: this row's attack type is absent from our record -- the break "
-                                "category and the damageUpPer form take the client's unset-value fallback "
-                                "(category 4)\n");
-                        // the skill's own element CSV shapes the mask through `actElemMask`.
-                        printf("BATTLEDMG: the skill's own element CSV (Jn6BbR2P -> SkillMstBase+0x150) = '%s'%s\n",
-                               row.elementCsv.c_str(),
-                               row.haveElementCsv ? ""
-                                                  : " (absent from the record; the "
-                                                    "mask stays buff+equipment)");
-                        di.damageUpPer = fieldDamageUpPer(/*isPlayer=*/!atk->enemy, actionCat);
-                        if (di.damageUpPer != 0)
-                            printf(
-                                "BATTLEDMG: damageUpPer %d -- the FIELD's own term (its buff/passive halves "
-                                "are 0.0f stubs in this build)\n",
-                                di.damageUpPer);
-                        di.ignoreDefPer = atk->reviseDefDownPer;
-                        di.isIgnoreDef  = atk->ignoreDefAction;  // pt=21's arm only (see BattleState.h)
-                        // `getIgnoreMdefPer` -- the ATTACKER's own field (`[unit+0x930]`), read by `calcMagic`
-                        // 0x1b27f04: `mnd -= mnd*per/100` for per >= 1; `PROBE_REVISE` field 5 exercises it.
-                        di.ignoreMdefPer = atk->ignoreMdefPer;
-                        if (di.ignoreMdefPer != 0)
-                            printf("BATTLEDMG: ignoreMdefPer %d (the acting unit's own field; magic only)\n",
-                                   di.ignoreMdefPer);
-                        // The arms' own tokens, applied after the defaults so they win.
-                        if (isPt21)
-                        {
-                            // The arm's tokens JOIN the accumulator the default block built -- `getTotalUnitAtk` sums
-                            // every percent source (0x1bd4f04) and the equipment flat is added outside it (0x1bcbf60).
-                            const std::vector<EquipForPassive> atkEquipV = equipForPassive(*atk);
-                            const int passivePer =
-                                atk->passives.passiveStatTotal(0, atk->tribeCsv, atk->nvType, atkEquipV);
-                            const float atkPer = ab.atkUpPer() + atk->reviseAtkPer + static_cast<float>(pt21AtkPer) +
-                                                 static_cast<float>(passivePer);
-                            const long long atkAdd = static_cast<long long>(atk->reviseAtkAdd) + pt21AtkAdd;
-                            di.atk = statTotalWithBuffs(statBase(*atk, 0), statBase(*atk, 0), atkPer, ab.atkUp(),
-                                                        atkAdd, atk->atkEquip, static_cast<float>(atk->atkEquipPer),
-                                                        static_cast<float>(atk->atkEquipPer2), badStatePer(*atk));
-                            printf(
-                                "BATTLEDMG: atk = base %lld + %lld x %.2f%% (buff %d + revise %d + arm %d + "
-                                "passive %d [list1 %d + tribe %d + list6 %d + list74 %d + list10004 %d]) + equip "
-                                "%lld + %lld x %d%% / %d%% + flat %lld (reviseAdd %lld) -> %lld\n",
-                                statBase(*atk, 0), statBase(*atk, 0), atkPer, static_cast<int>(ab.atkUpPer()),
-                                static_cast<int>(atk->reviseAtkPer), pt21AtkPer, passivePer, atk->passives.statUpPer(0),
-                                atk->passives.tribeStatUpPer(0, atk->tribeCsv),
-                                atk->passives.equipCategoryStatUpPer(1, atkEquipV),
-                                atk->passives.equipIdStatUpPer(1, atkEquipV),
-                                atk->passives.elementWeaponStatUpPer(3, atkEquipV), atk->atkEquip, atk->atkEquip,
-                                atk->atkEquipPer, atk->atkEquipPer2, ab.atkUp(), atkAdd, di.atk);
-                            di.isIgnoreDef  = true;
-                            di.ignoreDefPer = pt21DefDown;
-                            printf(
-                                "BATTLEDMG: pt=21 arm -- reviseAtkPer %d, reviseAtkAdd %d, reviseDefDownPer %d, "
-                                "ignoreDef ON (0x1b92528)\n",
-                                pt21AtkPer, pt21AtkAdd, pt21DefDown);
-                        }
-                        if (isPt70)
-                        {
-                            di.intl = statTotalWithBuffs(statBase(*atk, 2), statBase(*atk, 2),
-                                                         static_cast<float>(ab.intlUpPer()) + atk->reviseAtkPer +
-                                                             static_cast<float>(pt70IntlPer) +
-                                                             atk->passives.passiveStatTotal(
-                                                                 2, atk->tribeCsv, atk->nvType, equipForPassive(*atk)),
-                                                         ab.intlUp(), static_cast<long long>(pt70IntlAdd),
-                                                         atk->magEquip, badStatePer(*atk));
-                            di.ignoreMdefPer = pt70IgnMdef;
-                            printf(
-                                "BATTLEDMG: pt=70 arm -- reviseIntlPer %d, reviseIntlAdd %d, ignoreMdefPer %d "
-                                "(0x1b96a88)\n",
-                                pt70IntlPer, pt70IntlAdd, pt70IgnMdef);
-                        }
-                        if (isPt113)
-                        {
-                            // the pt=113 arm reads token[1]/token[2] as CHANCE GATES, not an intl pair, so
-                            // the stat total keeps the state's own revision; only the MDEF percent moves.
-                            di.ignoreMdefPer = pt113IgnMdef;
-                            printf("BATTLEDMG: pt=113 arm -- coefficient %.2f (token[0], FLOAT), ignoreMdefPer %d\n",
-                                   di.coefficient, pt113IgnMdef);
-                        }
-                        // `di.ignoreMdefPer` is the acting unit's own field (`getIgnoreMdefPer`, slot 0x11f0 / +0x930);
-                        // the pt=70/113 arms override it from token[3]. The two element values come from above.
-                        const int elemType              = actionElemType;
-                        const std::vector<int> atkElems = _actionElements;
-                        {
-                            const int cuedCmd = _actionIcons ? _actionIcons->command(slot) : 0;
-                            applyLbDamageUpPer(di, _battleState->buffs(atk->enemy, atk->slot), atk->passives,
-                                               /*isPlayer=*/!atk->enemy, cuedCmd, atk->reserveCmd);
-                            // Break pair -- lists 95/96, only if `targetIsBreak()` (+0x6f0/+0x6f4/+0x6f8) -- a PROBE.
-                            {
-                                const int cat            = actionCat;
-                                di.breakDamageUpPer      = atk->passives.breakDamageUpPer(cat);
-                                di.breakTakenDamageUpPer = tgt->passives.breakTakenDamageUpPer(cat);
-                                di.targetIsBreak         = tgt->broken;
-                                if (di.breakDamageUpPer || di.breakTakenDamageUpPer)
-                                    printf(
-                                        "BATTLEDMG: break terms -- attacker up %d + target taken %d (category %d); the "
-                                        "client's `targetIsBreak` gate is a PROBE (its gauge is unmodelled) -> %s\n",
-                                        di.breakDamageUpPer, di.breakTakenDamageUpPer, cat,
-                                        di.targetIsBreak ? "APPLIED" : "not applied");
-                            }
-                            di.equipDamageChangePer =
-                                equipDamageChangePer(*atk, _battleState->buffs(tgt->enemy, tgt->slot));
-                            di.elementResistPer =
-                                elementResistPer(atkElems, elemType, _battleState->buffs(tgt->enemy, tgt->slot));
-                            if (di.elementResistPer != 0)
-                                printf(
-                                    "BATTLEDMG: elementResistPer %d over %zu attacker element(s) (type %d) -- a "
-                                    "resistance is NEGATIVE\n",
-                                    di.elementResistPer, atkElems.size(), elemType);
-                            di.elementCoefficientPer =
-                                elementCoefficientPer(atkElems, elemType, _battleState->buffs(atk->enemy, atk->slot),
-                                                      atk->passives) +
-                                fieldElementCoefficient(atkElems, /*isPlayer=*/!atk->enemy, /*magic=*/isMagic);
-                            if (di.elementCoefficientPer != 0)
-                                printf("BATTLEDMG: elementCoefficientPer %d over %zu element(s), attack type %d\n",
-                                       di.elementCoefficientPer, atkElems.size(), elemType);
-                        }
-
-                        // the row's own attack type, when its record carried one (the gate's `L1` test)
-                        applyCoefficientFamily(di, _battleState->buffs(atk->enemy, atk->slot), atk->passives,
-                                               /*skillId=*/0, pt, row.attackType, row.haveAttackType, cuedCmd == 6);
-                        // No crit rider: `procCommand` arms attach no critical flag; only `procAttack` rolls one.
-                        const bool tgtGuards = tgt->guarding;
-                        _actionDamage        = applyPostFormula(
-                            monsterDamageOverride((isMagic || isPt70 || isPt113) ? damageCalcMagic(di) : damageCalc(di),
-                                                  *atk, *tgt),
-                            *atk, *tgt, atkElems, elemType, true, _battleState->buffs(atk->enemy, atk->slot).dmgUpPer(),
-                            tgtGuards, "skill");
-                        printf(
-                            "BATTLEDMG: computed %lld for slot %d vs the enemy (cmd %d, %s formula, %s; "
-                            "modifiers 0 -- none is modelled yet)\n",
-                            _actionDamage, slot, reserveCmd, (isMagic || isPt70 || isPt113) ? "MAGIC" : "attack",
-                            note.c_str());
-                    }
-                    else if (pt == 2)
-                    {
-                        // The heal: `calcMagicRecover` 0x1b2847c rides the SAME `_actionDamage` channel;
-                        // what it MEANS is decided by the sides at the hit (ally heals / enemy damages).
-                        long long flatAdd = 0;
-                        float recCoef     = 100.0f;
-                        std::string rnote;
-                        if (recoverParams(row, flatAdd, recCoef, rnote))
-                        {
-                            RecoverInputs ri;
-                            // `calcMagicRecover` 0x1b2847c calls `getTotalIntl(1,1,1)`/`getTotalMnd(1,1,1)` on the
-                            // CASTER (0x1b284ac / 0x1b284c4) -- the buff-wrapped totals, not the raw `atk->mag`/`spr`.
-                            const BattleUnitBuffList& ab = _battleState->buffs(atk->enemy, atk->slot);
-                            ri.intl = statTotalWithBuffs(statBase(*atk, 2), statBase(*atk, 2),
-                                                         ab.intlUpPer() + atk->reviseAtkPer +
-                                                             atk->passives.passiveStatTotal(
-                                                                 2, atk->tribeCsv, atk->nvType, equipForPassive(*atk)),
-                                                         ab.intlUp(),
-                                                         0,  // the astat's INTL add is not in the host's model
-                                                         atk->magEquip, badStatePer(*atk));
-                            ri.mnd  = statTotalWithBuffs(statBase(*atk, 3), statBase(*atk, 3),
-                                                         ab.mndUpPer() + atk->reviseAtkPer +
-                                                             atk->passives.passiveStatTotal(
-                                                                 3, atk->tribeCsv, atk->nvType, equipForPassive(*atk)),
-                                                         ab.mndUp(),
-                                                         0,  // ... nor its MND add
-                                                         atk->sprEquip, badStatePer(*atk));
-                            ri.coefficient = recCoef;
-                            ri.flatAdd     = flatAdd;
-                            // The four coefficient getters (0x1b284fc-0x1b28550) -- asked with (isLb,b2) = (1,1),
-                            // (1,1), (1) and (1,0): a heal is not an LB, but these are the getters' own arguments.
-                            ri.coefficientUp =
-                                atk->passives.coefficientUp(/*skillId=*/0, pt, row.attackType,
-                                                            /*isLb=*/true, /*b2=*/true, row.haveAttackType) +
-                                ab.coefficientUpGated(219, /*moraleForm=*/false, /*skillId=*/0, pt, row.attackType,
-                                                      /*isLb=*/true, /*b2=*/true, row.haveAttackType);
-                            ri.lbCoefficientUp =
-                                ab.coefficientUpGated(384, /*moraleForm=*/false, /*skillId=*/0, pt, row.attackType,
-                                                      /*isLb=*/true, /*b2=*/true, row.haveAttackType);
-                            ri.coefficientUpByMorale   = ab.coefficientUpGated(5010, /*moraleForm=*/true, /*skillId=*/0,
-                                                                               pt, row.attackType, /*isLb=*/true,
-                                                                               /*b2=*/false, row.haveAttackType);
-                            ri.lbCoefficientUpByMorale = ab.coefficientUpGated(5011, /*moraleForm=*/true, /*skillId=*/0,
-                                                                               pt, row.attackType, /*isLb=*/true,
-                                                                               /*b2=*/false, row.haveAttackType);
-                            _actionDamage              = damageCalcRecover(ri);
-                            printf(
-                                "BATTLEDMG: cmd %d row %lld is process type 2 -- the RECOVER path: %s -> a heal of "
-                                "%lld on the ally side\n",
-                                reserveCmd, rowId, rnote.c_str(), _actionDamage);
-                        }
-                        else
-                            printf("BATTLEDMG: cmd %d row %lld is process type 2 (a HEAL) but %s -- nothing computed\n",
-                                   reserveCmd, rowId, rnote.c_str());
-                    }
-                    else
-                        printf(
-                            "BATTLEDMG: cmd %d row %lld: no computed value -- %s (pt=%d; the arm table maps the "
-                            "other process types' tokens, but their FORMULA is not ported)\n",
-                            reserveCmd, rowId, note.c_str(), pt);
-                }
-            }
-            // a picked MAGIC (2) or SPECIAL ability (3) row -- the same data-driven schedule as the LB,
-            // sourced from `F_MAGIC_MST` / `F_ABILITY_MST` by the row's own id (recorded by the menu's `setOnPick`).
-            if (reserveCmd == 2 || reserveCmd == 3)
-            {
-                const std::size_t s     = static_cast<std::size_t>(slot);
-                const long long skillId = s < _pickedSkillId.size() ? _pickedSkillId[s] : 0;
-                if (skillId <= 0 || _pickedCmd[s] != reserveCmd)
-                {
-                    printf(
-                        "BATTLEFX: slot %d issued reserved command %d but no %s row is picked (a cue change "
-                        "clears it) -- no effect\n",
-                        slot, reserveCmd, reserveCmd == 2 ? "magic" : "special");
-                    return;
-                }
-                if (reserveCmd == 2)
-                    _battleEffects->playMagic(skillId, casterRect, targetRect, _actionDamage > 0 ? _actionDamage : -1,
-                                              targetSlot, slot, _actionElements);
-                else
-                    _battleEffects->playAbility(skillId, casterRect, targetRect, _actionDamage > 0 ? _actionDamage : -1,
-                                                targetSlot, slot, _actionElements);
-                return;
-            }
-            if (reserveCmd == 0)
-            {
-                // the BASIC ATTACK's record is the ATTACKER'S OWN `F_UNIT_MST` row -- `procAttack` 0x1bc3cdc
-                // fetches virtual slot 0xf18 (`UnitMst+0x158`) at 0x1bc3f80 -- NOT the learned `F_ABILITY_MST` row.
-                _battleEffects->playAttack(_partyUnitIds[static_cast<std::size_t>(slot - 1)], casterRect, targetRect,
-                                           _actionDamage, targetSlot, slot, _actionElements);
-                return;
-            }
-            if (reserveCmd != 6)
-            {
-                // guard (1) and the beast/item families have no invoker yet -- their execution paths are
-                // unread (the reserve commands themselves are known; the effect half is not).
-                printf("BATTLEFX: slot %d reserved command %d -- no effect invoker (guard/beast/item unread)\n", slot,
-                       reserveCmd);
-                return;
-            }
-            const long long lbId = unitView(_partyUnitIds[static_cast<std::size_t>(slot - 1)]).master.limitBurstId;
-            if (lbId <= 0)
-            {
-                printf("BATTLEFX: slot %d has no limit-burst id in its master row -- no effect\n", slot);
-                return;
-            }
-            // THE SPEND -- `BattleUnit::initAction` 0x1bbbee0 subtracts the burst's cost when the action executes
-            // (`isFullLbp() && isEnableLimitBurst()` is the client's issue gate; ours is the menu row and this line).
-            if (BattleUnitState* caster = _battleState ? _battleState->playerSlot(slot) : nullptr)
-            {
-                if (!caster->lbFull())
-                {
-                    printf(
-                        "BATTLEFX: slot %d issued its LB with lbp %d/%d -- NOT full; the menu pick gate refuses "
-                        "this (S-2), so this is a probe path. `isUseLimitBurst` 0x1b3e8fc would refuse it too.\n",
-                        slot, caster->lbp, caster->lbpMax);
-                }
-                else
-                    _battleState->spendLb(*caster);
-            }
-            _battleEffects->playLimitBurst(lbId, unitView(_partyUnitIds[static_cast<std::size_t>(slot - 1)]).inst.lbLv,
-                                           casterRect, targetRect, _actionDamage > 0 ? _actionDamage : -1, slot,
-                                           _actionElements);
-        };
-        // The damage division's clock (STAGED): the LB row's own `a9DvZ70c`, the record the client's
-        // `getDamageList` reads -- frames 3/59, split 20%/80%; the VALUE is a fixture (`PROBE_HIT_TOTAL`, CHOSEN).
-        const int hitTotal = (int)std::strtol(envStr("PROBE_HIT_TOTAL", "10000").c_str(), nullptr, 10);
-        // Font 50 = `battle_damage_physics`. The kind dispatch's fallback is 27, and which branch THIS LB takes
-        // is UNRESOLVED (`DamageDivData` pos 3 / type 2 consumers unread); `PROBE_HIT_FONT` is an instrument.
-        const int hitFont = (int)std::strtol(envStr("PROBE_HIT_FONT", "50").c_str(), nullptr, 10);
-        // Value-dependent in the client: `DamageParam+0x28` defaults to 1 (the ctor's `0x100000000` store) and
-        // `calcDamageResist` switches it to 0 or 2 by its comparisons; 2 -> scale 0.5 is the emulator A/B.
-        const int hitSize = (int)std::strtol(envStr("PROBE_HIT_DISPSIZE", "2").c_str(), nullptr, 10);
-        // The chain SE's real gate does not exist yet: `se_battle_chain_*` is FFBE's chain feedback and
-        // `decHp` gates it on `isEnableChain` + a count >= 1 + a NEW attacker. Off; `PROBE_CHAIN_SE=1` restores.
-        const bool chainSe    = envStr("PROBE_CHAIN_SE", "0") != "0";
-        _battleEffects->onHit = [this, hitTotal, hitFont, hitSize, chainSe, battleField](
-                                    bool targetIsEnemy, int targetSlot, int ordinal, int percent, int pos, int type,
-                                    long long actionTotal, bool casterIsEnemy, int casterSlot, int absorbPercent,
-                                    const std::vector<int>& actionElements) {
-            // The value is the computed total when the calculator sourced this action, else the fixture -- and
-            // the line says WHICH. `-1` means "no computed value", so a computed ZERO stays distinguishable.
-            if (!targetIsEnemy && !casterIsEnemy)
-            {
-                // The RECOVER path: the action's value (`actionTotal`) is the heal the calculator computed from the
-                // row's own tokens; the division's percent splits it as it splits damage, and `heal` clamps at hpMax.
-                if (actionTotal <= 0)
-                {
-                    printf(
-                        "BATTLEDMG: an ally-side record from a PLAYER caster with NO computed heal (%lld) -- the "
-                        "division is not applied\n",
-                        actionTotal);
-                    fflush(stdout);
-                    return;
-                }
-                const long long healValue = actionTotal * percent / 100;
-                if (_battleState != nullptr)
-                {
-                    if (BattleUnitState* who = _battleState->playerSlot(targetSlot))
-                    {
-                        const long long before  = who->hp;
-                        const long long applied = _battleState->heal(*who, healValue);
-                        printf(
-                            "BATTLEDMG: HEAL %lld -> party %d '%s' HP %lld -> %lld (applied %lld, clamped at "
-                            "hpMax %lld; setRecover 0x1bc4624 via calcMagicRecover 0x1b2847c)\n",
-                            healValue, targetSlot, who->name.c_str(), before, who->hp, applied, who->hpMax);
-                        refreshPartyTiles();
-                        ax::Rect numRect;
-                        if (_battleActors != nullptr && _battleActors->targetRect(targetSlot, /*enemy=*/false, numRect))
-                            // `FONT_RESOURCE_PATH`'s `[0x1c]` = `font/battle_recover` (id 28 in `fontPath`): a heal
-                            // draws the RECOVER font, not the damage font the hit used.
-                            BattleDamageDisplay::spawn(battleField, numRect, healValue, 28, hitSize, 3);
-                    }
-                }
-                fflush(stdout);
-                return;
-            }
-            // `addReceivedDamageInfo` 0x1bcebd8: each landed hit appends to the target's `+0x1110` list with the
-            // damage type (the `setDamage` sites pass 1 physical / 2 magic) and the skill's element CSV.
-            std::vector<int> hitElements;  // the element NUMBERS this hit carries (the absorb gate reads them)
-            if (_battleState != nullptr)
-            {
-                BattleUnitState* hitTarget =
-                    targetIsEnemy ? _battleState->enemySlot(targetSlot) : _battleState->playerSlot(targetSlot);
-                if (hitTarget != nullptr)
-                {
-                    const MonsterSkillRow ms = monsterSkillRow(_auxSkillId);
-                    const SkillEffectRow pe =
-                        _auxCasterEnemy ? SkillEffectRow{}
-                                        : (_auxSkillId == 0 ? SkillEffectRow{} : abilityEffectRow(_auxSkillId));
-                    const int attackType     = ms.found ? ms.attackType : (pe.found ? pe.attackType : 0);
-                    const std::string& elems = ms.found ? ms.elementCsv : pe.elementCsv;
-                    int mask                 = 0;
-                    hitElements              = actionElements;  // the ACTION's list, as the damage calc used it
-                    for (int e : hitElements)
-                        mask |= 1 << e;
-                    std::size_t start = 0;
-                    for (int i = 1; i <= 8; ++i)
-                    {
-                        const std::size_t comma = elems.find(',', start);
-                        const std::string bit =
-                            elems.substr(start, comma == std::string::npos ? std::string::npos : comma - start);
-                        if (!bit.empty() && bit != "0")
-                        {
-                            mask |= 1 << i;
-                            if (std::find(hitElements.begin(), hitElements.end(), i) == hitElements.end())
-                                hitElements.push_back(i);  // the element NUMBERS, for the absorb gate
-                        }
-                        if (comma == std::string::npos)
-                            break;
-                        start = comma + 1;
-                    }
-                    // `getCalcDmgType` 0x1b451b4 expands attack type 3 ("both") to `1,2`, so the client's three
-                    // `setDamage` branches create a type-1 and a type-2 record; the host mirrors that pair.
-                    const int types[2] = {attackType == 3 ? 1 : attackType, attackType == 3 ? 2 : 0};
-                    for (int i = 0; i < 2; ++i)
-                        if (types[i] != 0)
-                            hitTarget->receivedDamages.push_back(
-                                BattleUnitState::ReceivedDamage{types[i], mask, _auxActionType, attackType});
-                }
-            }
-            const long long total = actionTotal >= 0 ? actionTotal : static_cast<long long>(hitTotal);
-            const long long value = total * percent / 100;
-            printf("BATTLEDMG: hit %d -> %lld HP (%d%% of the %s total %lld; record pos %d type %d)\n", ordinal, value,
-                   percent, actionTotal >= 0 ? "COMPUTED" : "fixture", total, pos, type);
-            // The HP write-back: `clampDamage` then the client's `decHp` floor/cap (`BattleState::decHp`), and the
-            // bar follows with its lagging white tail (`UnitHpBar::updateBarAnime`).
-            if (_battleState != nullptr)
-            {
-                // The hit lands on WHATEVER the record's side says -- the party's units are the
-                // target of an enemy's action, and their display is the panel tiles made re-readable.
-                if (BattleUnitState* tgt =
-                        targetIsEnemy ? _battleState->enemySlot(targetSlot) : _battleState->playerSlot(targetSlot))
-                {
-                    // ELEMENT ABSORPTION (proc 42): the client re-labels the record Proc 1 -> 2 in
-                    // `DamageData::initialize` 0x1b2c98c, so `update` heals by `getDamage()` and `decHp` never runs.
-                    if (_battleState->absorbsElement(*tgt, hitElements))
-                    {
-                        const long long before = tgt->hp;
-                        const long long healed = _battleState->heal(*tgt, value);
-                        printf(
-                            "BATTLEDMG: ABSORBED (element absorption: passive 42 and/or buff 5001+e; element(s) %s) -- "
-                            "as the client's Proc-2 relabel would, "
-                            "this HEALS instead of decHp: %s %d '%s' HP %lld -> %lld (+%lld of %lld); "
-                            "the LB-crystal roll and the drain are NOT applied (named)\n",
-                            [&] {
-                            std::string e;
-                            for (int v : hitElements)
-                                e += (e.empty() ? "" : ",") + std::to_string(v);
-                            return e;
-                        }().c_str(), targetIsEnemy ? "enemy" : "party", targetSlot, tgt->name.c_str(), before, tgt->hp,
-                            healed, value);
-                        if (targetIsEnemy)
-                        {
-                            if (_enemyHpBar != nullptr)
-                                static_cast<BattleHpBar*>(_enemyHpBar)
-                                    ->setPercent(tgt->hpMax > 0 ? (float)tgt->hp / (float)tgt->hpMax : 0.0f, true);
-                        }
-                        else
-                            refreshPartyTiles();
-                        // The number: Proc 2's `w21 = 0x1c` is a BITMAP-FONT index (`FONT_RESOURCE_PATH[0x1c]` =
-                        // `font/battle_recover`), so the font carries the colour; `spawn`'s last argument is zOrder.
-                        {
-                            // The client's Proc-2 kind is `0x1c` = `font/battle_recover` (id 28); the VALUE is the
-                            // record's own `+0x318`, which `update` never writes back, so it is NOT the HP clamp.
-                            ax::Rect numRect;
-                            if (_battleActors != nullptr &&
-                                _battleActors->targetRect(targetSlot, targetIsEnemy, numRect))
-                                BattleDamageDisplay::spawn(battleField, numRect, value, 28, hitSize, 3);
-                        }
-                        return;
-                    }
-                    const long long before = tgt->hp;
-                    // The damage RECORD's own accumulator (`BattleUnit+0x9b8`), before the HP clamp -- written
-                    // inside `decHp(DamageData*)`; it returns the RECORDED value (capped at hp-1) the popup takes.
-                    const long long rec = _battleState->noteReceivedDamage(*tgt, value);
-                    // The HP write keeps the RAW value: `decHp(DamageData*)` leaves hp-1 and a separate pass kills,
-                    // while the host's `decHp(long long)` floors at 0 -- a named divergence (no checkDead pass).
-                    const bool alive = _battleState->decHp(*tgt, value);
-                    // The counter decision (`setDamage` 0x1bac520); the CATEGORY is `getCategory()`, from the
-                    // ACTION's attack type (3 makes a 1 and a 2, `getCalcDmgType`), never the record's `type`.
-                    using battleCounter::DamageCategory;
-                    const DamageCategory catFirst = damageCategory(_actionAttackType, _actionAttackTypeKnown);
-                    const DamageCategory cats[2]  = {
-                        _actionAttackType == 3 ? DamageCategory::Physical : catFirst,
-                        _actionAttackType == 3 ? DamageCategory::Magic : DamageCategory::Other};
-                    const bool haveSecond = _actionAttackType == 3;
-                    if (BattleUnitState* act =
-                            casterIsEnemy ? _battleState->enemySlot(casterSlot) : _battleState->playerSlot(casterSlot))
-                        for (int i = 0; i < 2; ++i)
-                            if (i == 0 || haveSecond)
-                                battleCounter::noteDamageLanded(*_battleState, *act, *tgt, value, cats[i],
-                                                                /*isReserve=*/false);
-                    if (targetIsEnemy && _battleState != nullptr)
-                        _battleState->addTurnDamage(rec);  // the per-turn popup's total, the same recorded value
-                    const float afterPct = tgt->hpMax > 0 ? (float)tgt->hp / (float)tgt->hpMax : 0.0f;
-                    printf(
-                        "BATTLEDMG: %s %d '%s' HP %lld -> %lld (clampDamage 0..9,999,999,999 then "
-                        "floor(0)/cap(%lld); alive=%s; totalDamage(+0x9b8)=%lld, recorded=%lld)\n",
-                        targetIsEnemy ? "enemy" : "party", targetSlot, tgt->name.c_str(), before, tgt->hp, tgt->hpMax,
-                        alive ? "yes" : "NO", tgt->totalDamage, rec);
-                    if (targetIsEnemy)
-                    {
-                        // No hit-side AI write: `initTurn` zeroes the per-turn half of the block (flags 11..20,
-                        // 31..35) for the side whose turn opens, which is what used to look like a "wake" here.
-                        if (_enemyHpBar != nullptr)
-                            static_cast<BattleHpBar*>(_enemyHpBar)->setPercent(afterPct, true);
-                    }
-                    else
-                        refreshPartyTiles();
-                    // The LB-crystal drop: rolled in `DamageData::update` ONCE PER DAMAGE RECORD (the host's `onHit`
-                    // is per division, so `ordinal == 1`), with the ATTACKER's check count (`UnitMst+0x170`: 6), 35%.
-                    if (targetIsEnemy && !casterIsEnemy && ordinal == 1)
-                    {
-                        const bool overkill        = value > before;  // the target's overkill predicate (vcall 0x1380)
-                        const BattleUnitState* atk = _battleState->playerSlot(casterSlot);
-                        const int checks           = atk != nullptr ? atk->dropCheckCnt : 1;
-                        const std::vector<int> slots = _battleState->rollLbCrystals(*tgt, overkill, checks);
-                        ax::Rect fromRect;
-                        if (!slots.empty() && _battleActors != nullptr &&
-                            _battleActors->targetRect(targetSlot, /*enemy=*/true, fromRect))
-                        {
-                            // The spawn point is the rect's BOTTOM-centre, not its middle: the client passes the
-                            // damage rect (centre at the feet); this host's rect is the whole sprite.
-                            const ax::Vec2 from(fromRect.getMidX(), fromRect.getMinY());
-                            for (int dstSlot : slots)
-                            {
-                                BattleLbCrystal::spawn(
-                                    battleField, from,
-                                    // Resolved at LAUNCH (after the hang), as the client's `getDestPoint` does.
-                                    [this, dstSlot]() {
-                                    ax::Rect r;
-                                    if (_battleActors != nullptr && _battleActors->targetRect(dstSlot, false, r))
-                                        return ax::Vec2(r.getMidX(), r.getMidY());
-                                    return ax::Vec2(0.0f, 0.0f);
-                                }, [this, dstSlot]() {
-                                    if (_battleState != nullptr)
-                                        if (BattleUnitState* u = _battleState->playerSlot(dstSlot))
-                                            _battleState->addLimitBurstCrystal(*u);
-                                    refreshPartyTiles();
-                                });
-                            }
-                        }
-                    }
-                    if (!alive)
-                    {
-                        // Who dies how: an ENEMY fades (`MonsterUnit::deadFadeOut`, `3t7pZM5V`), only AFTER the
-                        // action's last hit + `+0xf70`'s 10 frames; a PLAYER plays 6 dying -> 7 dead.
-                        if (_battleActors)
-                        {
-                            if (targetIsEnemy)
-                                _battleActors->noteEnemyDead(targetSlot, tgt->deadEffect);
-                            else
-                                _battleActors->playDeath(targetSlot, /*enemy=*/false, tgt->deadEffect);
-                        }
-                        else
-                            printf(
-                                "BATTLEDMG: HP 0 but no actor layer is attached -- the death sheets (cgs 6/7) "
-                                "cannot be played\n");
-                    }
-                }
-            }
-            // The hit SE: `decHp`'s chain branch plays `playSystemSe(cue)` under chain state -- `isEnableChain`,
-            // a count >= 1 and a NEW attacker (`BattleUnit+0xf28`; 66 chain, 67 element, 68 spark) -- unmodelled.
-            if (ordinal == 1)
-            {
-                if (chainSe)
-                    playRecoveredSe("battle hit", "se_battle_chain_normal",
-                                    "decHp 0x1bd0fb4 -> playSystemSe(0x42): new-attacker chain SE (hit 2 same "
-                                    "attacker -> reset + skip; staged rule, PROBE_CHAIN_SE=1)");
-                else
-                    printf(
-                        "BATTLEDMG: chain SE SUPPRESSED -- `se_battle_chain_*` is chain feedback and its gate "
-                        "(isEnableChain + chain count >= 1 + a new attacker) is not modelled; the LB's own SE "
-                        "is unaffected. PROBE_CHAIN_SE=1 restores the staged hit-1 rule\n");
-            }
-            // The drain (pt=25): the caster takes back a share of the damage it dealt -- the user's observation
-            // of the original is the acceptance; the share is token[0] (`drainParams`), applied after the hit.
-            if (absorbPercent > 0 && casterSlot >= 1)
-            {
-                const long long drained  = value * absorbPercent / 100;
-                BattleUnitState* drainer = casterIsEnemy
-                                               ? (_battleState ? _battleState->enemySlot(casterSlot) : nullptr)
-                                               : (_battleState ? _battleState->playerSlot(casterSlot) : nullptr);
-                if (drainer != nullptr && _battleState != nullptr)
-                {
-                    const long long before  = drainer->hp;
-                    const long long applied = _battleState->heal(*drainer, drained);
-                    printf(
-                        "BATTLEDMG: DRAIN %d%% of %lld = %lld -> the caster (%s %d '%s') HP %lld -> %lld (applied "
-                        "%lld, clamped at hpMax %lld)\n",
-                        absorbPercent, value, drained, casterIsEnemy ? "enemy" : "party", casterSlot,
-                        drainer->name.c_str(), before, drainer->hp, applied, drainer->hpMax);
-                    if (casterIsEnemy)
-                    {
-                        // The single `_enemyHpBar` is SLOT 1's; a second enemy's HP has no bar, so a drain by it
-                        // would move the wrong one -- the log line is the evidence until per-slot bars exist.
-                        if (casterSlot == 1 && _enemyHpBar != nullptr)
-                            static_cast<BattleHpBar*>(_enemyHpBar)
-                                ->setPercent(drainer->hpMax > 0 ? (float)drainer->hp / (float)drainer->hpMax : 0.0f,
-                                             true);
-                        else if (casterSlot != 1)
-                            printf(
-                                "BATTLEDMG: DRAIN's caster is enemy slot %d -- the screen has only slot 1's HP bar, "
-                                "so no bar follows this one (the state above is the value)\n",
-                                casterSlot);
-                    }
-                    else
-                        refreshPartyTiles();
-                }
-            }
-            if (_battleActors)
-            {
-                _battleActors->vibeTarget(targetSlot, targetIsEnemy);  // `setVibe`, once per damage division
-                // The number -- `DamageData::update`'s display half, in the SHAKEN theater: the label is on
-                // GameLayer 3 and `shakeLayer(2,5,...)` moves 2..5, so it moves with the enemy; z 3 is above units.
-                ax::Rect numRect;
-                if (_battleActors->targetRect(targetSlot, targetIsEnemy, numRect))
-                    BattleDamageDisplay::spawn(battleField, numRect, value, hitFont, hitSize, 3);
-            }
-            fflush(stdout);
-        };
-        printf(
-            "BATTLEFX: ready -- an LB issue walks F_LIMITBURST_MST -> F_EFFECT_GROUP_MST -> F_EFFECT_MST "
-            "(PROBE_FX_IMPL=bishamon for the client's own runtime)\n");
-
-        printf("PROBE: begin\nPROBE: mode        = battle\n");
-        printf("PROBE: fixed delta = %.6f (deterministic)\n", kFixedDelta);
-        fflush(stdout);
+        _router->setTransition(SlotTransition{});
+        _router->changeScreenOwned(std::make_unique<BattleScreen>(this), false);
         scheduleUpdate();
         return true;
     }
@@ -4951,249 +5787,21 @@ bool MainScene::init()
         _unitDetailMode = true;
 
         const int uid = std::atoi(envStr("PROBE_UNIT_ID", "100000315").c_str());
-        // the instance view -- the master row (`unit_index.tsv`) joined with the player's own row
-        // (`player_state/UserUnitInfo.tsv`); `PROBE_UNIT_LEVEL` survives as the A/B override inside `UnitView`.
+        // The composition is the canonical builder in unit/UnitDetailScreen.cpp -- this probe and the pushed
+        // screen share ONE artifact; the env knobs below are probe-only (`PROBE_UNIT_LEVEL` lives in UnitView).
         const UnitView v = unitView(uid);
-        const auto& u    = v.master;
-
-        // The level curve is recovered, so any level in [1, maxLv] is DERIVED: `getUnitParamFromLv` 0x19f02dc
-        // computes min + (max-min)*pct/100, pct from `UnitGrowMst` (a shared curve in `unit_growth.tsv`).
-        const int lv  = v.inst.lv;
-        const int pct = unitGrowthPct(u.growthType, u.maxLv, lv);
-        if (pct < 0)
-            printf(
-                "UNITDETAIL: no growth curve for growthType=%d maxLv=%d at lv=%d -- the maxLv values "
-                "are shown, not an invented one\n",
-                u.growthType, u.maxLv, lv);
-        const auto statAt = [&](int i) { return pct >= 0 ? unitStatAt(u, i, lv) : statSlot(u.stats[i], 1); };
-
-        const std::string LU = res::dir("cpk_extract/apk/layout/layout/unit") + "/";
-        const std::string LUC =
-            res::dir("cpk_extract/common_lang/resources/Ver172_resources_common_tutorial/layout/unit") + "/";
-        const std::string UIU = res::dir("cpk_extract/en/resources/Ver162_resources_tutorial/image/ui/unit") + "/";
-        const std::string UIS =
-            res::dir("cpk_extract/common_lang/resources/Ver172_resources_common_tutorial/image/ui/unit") + "/";
-        const std::string UIC = res::dir("cpk_extract/apk/common/image/ui/common") + "/";
-        // The role badge's art is NOT in any atlas -- `unit_type_<x>.png` ship loose, and
-        // `F_UNIT_ROLE_MST.fRoJpV53` names the file (the artifact carries the list per unit).
-        const std::string UITYPE = res::dir("cpk_extract/en/series/Ver59_series1") + "/";
-
-        // The badge: the job NAME (`unit_jobname_bg`) or the unit-type ICONS (`unit_role`, no frame) in one
-        // rect, chosen by `F_DEFINE_MST.UNIT_ROLE_TYPE_FLG` (`setUnitLayoutUI()`); `PROBE_UNIT_BADGE` overrides.
-        const std::string badge = envStr("PROBE_UNIT_BADGE", unitIndex().roleTypeFlg == 0 ? "job" : "role");
-
-        static const char* kStatNames[6]  = {"HP", "MP", "ATK", "DEF", "MAG", "SPR"};
-        static const char* kStatRows[6]   = {"unit_status_hp_number",     "unit_status_mp_number",
-                                             "unit_status_attack_number", "unit_status_defense_number",
-                                             "unit_status_magic_number",  "unit_status_mnd_number"};
-        static const char* kStatUpRows[6] = {"unit_status_up_mini_hp",     "unit_status_up_mini_mp",
-                                             "unit_status_up_mini_attack", "unit_status_up_mini_defense",
-                                             "unit_status_up_mini_magic",  "unit_status_up_mini_mnd"};
-
-        UiLayoutConfig cfg;
-        cfg.tag       = "PROBE_UNITDETAIL";
-        cfg.csvs      = {layoutFamilyCsv(LU, "layout_unit_detail"), res::file(LU, "layout_unit_detail_header.csv"),
-                         res::file(LUC, "layout_unit_detail_common.csv"), res::file(LUC, "layout_unit_status.csv")};
-        cfg.sections  = {{cfg.csvs[1], "unit_detail_header_offset"},
-                         {cfg.csvs[2], "unit_detail_statusbg_offset"},
-                         {cfg.csvs[3], "unit_statusframe_offset"}};
-        cfg.fontPath  = ClientText::defaultFontPath();
-        cfg.assetDirs = {UIU, UIS, UIC, UITYPE};
-        cfg.atlases   = {{"unit_charastand.plist", "unit_charastand.png"},
-                         {"unit.plist", "unit.png"},
-                         {"unit3.plist", "unit3.png"},
-                         {"unit_ext2.plist", "unit_ext2.png"},
-                         {"unit_ext3.plist", "unit_ext3.png"},
-                         {"common.plist", "common.png"}};
-        cfg.designH   = probeResH();
-        cfg.hidden    = {
-            // the other state of every toggle (a scaffold shows one state, as on the battle screen)
-            "unit_button_return_on",
-            "unit_favorite_on",
-            "unit_library_button_on",
-            "unit_status_switch_on",
-            "unit_status_button_equip_on",
-            "unit_status_button_on_chara",
-            "unit_status_button_on_magic",
-            "unit_status_button_on_special",
-            "unit_status_button_on_category",
-            // the status switch has three labels sharing one button (Status / Resist / Detail)
-            "unit_status_switch_label_resist",
-            "unit_status_switch_label_detail",
-            // this slice shows the Status tab, so the left tab button reads "Equip"
-            "unit_status_button_label_status",
-            // the header's "No." -- a roster-ordering value we have NOT identified, so it is hidden rather
-            // than filled with something that merely looks right
-            "unit_no_text",
-            "unit_number",
-            "unit_notice_text",
-            "unit_notice_icon",
-            "unit_tribe_icon",
-            // EX level / NV badge / exp block: save-data territory, and no level curve to draw
-            "unit_chara_label_exlv",
-            "unit_cur_exlv",
-            "unit_nv_exlv_icon",
-            "unit_lvup_info",
-            "unit_next_exp_number",
-            "unit_exp_gauge",
-            "unit_exp_bar",
-            "unit_exp_bar_extend",
-            "unit_exp_bg",
-            "unit_max_status_btn",
-            "unit_max_exlv",
-            // the "total" display and the magic-level row belong to other views of this tab
-            "unit_status_total_number",
-            "unit_status_label_total",
-            "unit_magic_lv_*",
-            "unit_magic_icon_*",
-            // job / role badge: the two presentations share one rect and the client's switch is unrecovered --
-            // `PROBE_UNIT_BADGE` picks. (The rest: whole families for tabs this slice does not show.)
-            "unit_sublimation_*",
-            "unit_equip_icon_*",
-            // not this slice: brave-shift, skin change, unit paging arrows
-            "unit_braveshift_btn",
-            "unit_skin_change_icon",
-            "unit_detail_change_arrow_l",
-            "unit_detail_change_arrow_r",
-            // The section ANCHORS: each draws its own copy of a background its content csv also draws, and
-            // the sections below the status block hold nothing yet (resist / leader / limit / bonds).
-            "unit_detail_header_offset",
-            "unit_detail_statusbg_offset",
-            "unit_detail_limit_offset",
-            "unit_detail_resist_offset",
-            "unit_detail_leader_skill_offset",
-            "unit_detail_bonds_offset",
-            "unit_detail_equip_resist_offset",
-            "unit_detail_scrlarea",
-            "unit_detail_scrlbar",
-            "unit_detail_flick_area",
-            "unit_detail_noequip_confirm_offset",
-            "unit_detail_sublimation_tab_offset",
-            "unit_detail_category_announce_offset",
-        };
-        // No equipment or abilities are held, so every bonus contributor is 0 -- hide the green bonus
-        // column and its up-arrows rather than print zeros the game would not show.
-        for (int i = 0; i < 6; ++i)
+        UnitDetailPageOptions opts;
+        opts.badge                = envStr("PROBE_UNIT_BADGE", "");
+        opts.charaScale           = (float)std::atof(envStr("PROBE_CHARA_SCALE", "1.8").c_str());
+        opts.action               = envStr("PROBE_UNIT_ACTION", "idle");
+        const UnitDetailPage page = buildUnitDetailPage(v, opts);
+        if (page.ui != nullptr)
         {
-            cfg.hidden.push_back(std::string(kStatUpRows[i]) + "_number");
-            cfg.hidden.push_back(kStatUpRows[i]);
+            addChild(page.ui, 5);
+            _ui = page.ui;
+            page.ui->useInputSurface(_input.get(), 0);
+            _input->setInitialized(true);
         }
-        // The badge: hide whichever presentation is not selected (`both` hides neither).
-        if (badge != "role")
-        {
-            cfg.hidden.push_back("unit_role");
-            cfg.hidden.push_back("unit_role_bg");
-        }
-        if (badge == "role")
-        {
-            cfg.hidden.push_back("unit_job_name");
-            cfg.hidden.push_back("unit_jobname_bg");
-        }
-
-        // The job name is a join (`F_JOB_MST` via `F_TEXT_JOB_NAME_<jobId>`), so an un-named job falls back to
-        // the JP name, not the row name. The retail client builds its own label off `unit_jobname_bg`'s point/size.
-        const std::string jobName = u.jobEn.empty() ? u.jobJp : u.jobEn;
-        if (!jobName.empty())
-            cfg.texts["unit_job_name"] = jobName;
-
-        cfg.texts["unit_name_text"] = u.found ? (u.hasEn ? u.nameEn : u.nameJp) : ("unit " + std::to_string(uid));
-        if (u.maxLv > 0)
-        {
-            cfg.texts["unit_lv_number"]     = std::to_string(lv);
-            cfg.texts["unit_max_lv_number"] = "/" + std::to_string(u.maxLv);
-        }
-        for (int i = 0; i < 6; ++i)
-        {
-            const int stat          = statAt(i);
-            cfg.texts[kStatRows[i]] = stat >= 0 ? std::to_string(stat) : "--";
-        }
-
-        if (auto* ui = UiScene::create(cfg))
-        {
-            addChild(ui, 5);
-            _ui = ui;
-
-            // The layout places ONE rarity star; the client repeats it per `rarity` -- a data column we resolve.
-            // The step is the layout's own star box width, the one host choice here (the file gives a single star).
-            ax::Rect sr;
-            if (u.rarity > 0 && ui->layoutRect("unit_raritystar", sr))
-            {
-                for (int i = 1; i < u.rarity; ++i)
-                    if (auto* star = Sprite::createWithSpriteFrameName("unit_raritystar.png"))
-                    {
-                        star->setAnchorPoint(Vec2(0, 1));  // the layout's authored top-left convention
-                        star->setPosition(Vec2(sr.origin.x + sr.size.width * i, sr.origin.y + sr.size.height));
-                        ui->addChild(star, 1);
-                    }
-            }
-
-            // The unit itself: the layout supplies only the anchor (`unit_chara`) and the game draws the
-            // unit's EdgeAnime there -- feet on the anchor's bottom edge, so the standing pose meets the platform.
-            ax::Rect cr;
-            if (ui->layoutRect("unit_chara", cr) && !u.assetDir.empty())
-            {
-                // The composition moved into `UnitDisplay`'s stand mode, at the client's own value:
-                // `setUnitAnime` (`0x25c4980`) builds the wait anime at scale 1.8f, bottom-centre of `unit_chara`.
-                const float s = (float)std::atof(envStr("PROBE_CHARA_SCALE", "1.8").c_str());
-                if (auto* d = UnitDisplay::createStand(uid, unitArtDir(u.assetDir), envStr("PROBE_UNIT_ACTION", "idle"),
-                                                       cr, s, u.rarity))
-                {
-                    ui->addChild(d, 1);  // in front of the platform art, behind nothing else
-                    printf("UNITDETAIL: chara sprite id=%d scale=%.1f at (%.0f,%.0f)\n", uid, s,
-                           cr.origin.x + cr.size.width * 0.5f, cr.origin.y);
-                    printf("UNITDETAIL: stand frame '%s' (UnitRarityUtil::getUnitStandImageName, rarity=%d)\n",
-                           d->standFrame().c_str(), u.rarity);
-                }
-            }
-            // The role ICONS: the row is an invisible anchor, so the client draws one icon per role id, looking
-            // the frame up in `UnitRoleMstList` and advancing `x += getWidth()` -- the pitch is the client's.
-            if (badge != "job" && !u.roleIcons.empty())
-            {
-                ax::Rect rr;
-                if (ui->layoutRect("unit_role", rr))
-                {
-                    float x = rr.origin.x;
-                    for (std::size_t p = 0; p <= u.roleIcons.size();)
-                    {
-                        const std::size_t c = u.roleIcons.find(',', p);
-                        const std::string ic =
-                            u.roleIcons.substr(p, c == std::string::npos ? std::string::npos : c - p);
-                        p = (c == std::string::npos) ? u.roleIcons.size() + 1 : c + 1;
-                        if (ic.empty())
-                            continue;
-                        auto* s = Sprite::create(ic);
-                        if (!s)
-                        {
-                            if (logx::once(ic))
-                                logx::emit(logx::Cat::Content, logx::Level::Error, "content.missing",
-                                           logx::fmt("UNITDETAIL: role icon unresolved: %s", ic.c_str()),
-                                           {{"logical", ic}, {"kind", "sprite"}});
-                            continue;
-                        }
-                        const float sc = (rr.size.height > 0 && s->getContentSize().height > 0)
-                                             ? rr.size.height / s->getContentSize().height
-                                             : 1.0f;
-                        s->setScale(sc);
-                        s->setAnchorPoint(Vec2(0, 0));
-                        s->setPosition(Vec2(x, rr.origin.y));
-                        ui->addChild(s, 2);
-                        printf("UNITDETAIL: role icon %-28s at (%.0f,%.0f) scale=%.2f\n", ic.c_str(), x, rr.origin.y,
-                               sc);
-                        x += s->getContentSize().width * sc;
-                    }
-                }
-            }
-        }
-
-        printf("UNITDETAIL: unit=%d name=%s rarity=%d maxLv=%d lv=%d growthType=%d growthPct=%d\n", uid,
-               cfg.texts["unit_name_text"].c_str(), u.rarity, u.maxLv, lv, u.growthType, pct);
-        printf("UNITDETAIL: job  id=%s name='%s' (%s)%s\n", u.jobId.c_str(), jobName.c_str(),
-               u.jobEn.empty() ? (u.jobJp.empty() ? "no F_JOB_MST row" : "JP, no EN text") : "EN",
-               jobName.empty() ? " -- badge left blank" : "");
-        printf("UNITDETAIL: role ids=[%s] names=[%s] icons=[%s] badge=%s (UNIT_ROLE_TYPE_FLG=%d)\n", u.roleIds.c_str(),
-               u.roleEn.c_str(), u.roleIcons.c_str(), badge.c_str(), unitIndex().roleTypeFlg);
-        for (int i = 0; i < 6; ++i)
-            printf("UNITDETAIL: %-3s = %-6d  (tuple %s)\n", kStatNames[i], statAt(i), u.stats[i].c_str());
         printf("PROBE: begin\nPROBE: mode        = unitdetail\n");
         fflush(stdout);
         scheduleUpdate();
@@ -5240,9 +5848,24 @@ bool MainScene::init()
             sfc->addSpriteFramesWithFile(plist, png);
         }
         const UnitView v = unitView(uid);
-        if (auto* card = UnitDisplay::createCard(v, index, Vec2(atX, atY), scale, active))
+        // PROBE_CARD_AT is a scene-space point (the card hangs below it); the card API takes a LAYOUT point,
+        // so it crosses through `fromScenePoint` -- the exact inverse of the placement flip.
+        const layout::LayoutFrame cardFrame = layout::LayoutFrame::root(probeResH());
+        if (auto* card = UnitDisplay::createCard(v, index, cardFrame, layout::fromScenePoint(Vec2(atX, atY), cardFrame),
+                                                 scale, active))
             addChild(card);
         printf("PROBE: begin\nPROBE: mode        = card\n");
+        fflush(stdout);
+        scheduleUpdate();
+        return true;
+    }
+
+    // ---- PROBE_MODE=unittop: Manage Party (200) shown directly, bypassing the title walk.
+    if (std::string(mode ? mode : "") == "unittop")
+    {
+        routeTo(RouteScreen::UnitTop, false);
+        printf("UNITTOP: Manage Party (200) shown directly (PROBE_MODE=unittop)\n");
+        printf("PROBE: begin\nPROBE: mode        = unittop\n");
         fflush(stdout);
         scheduleUpdate();
         return true;
@@ -5273,13 +5896,7 @@ bool MainScene::init()
     if (std::string(mode ? mode : "") == "title")
     {
         _titleMode = true;
-
-        if (auto* ui = makeTitleUi(this))
-        {
-            addChild(ui, 5);
-            _ui = ui;
-            startTitleBgm();
-        }
+        routeTo(RouteScreen::Title, false);
         printTitleWiring();
         printf("PROBE: begin\nPROBE: mode        = title\n");
         fflush(stdout);
@@ -5674,12 +6291,7 @@ void MainScene::startSplashLogo(int index, bool immediate)
                     "BOOT: splash backdrop removed with the phase (the client's changeSceneTitle destroys "
                     "that scene)\n");
             }
-            if (auto* ui = makeTitleUi(this))
-            {
-                addChild(ui, 5);
-                _ui = ui;
-                startTitleBgm();
-            }
+            routeTo(RouteScreen::Title, false);
             printTitleWiring();
             printf("BOOT: now showing the title screen (id 4) -- the client's own destination\n");
             if (s_playMode)
@@ -5791,9 +6403,10 @@ constexpr float kFlickPushDelay = 0.1f;  // pushScene's own DelayTime
 
 void MainScene::battleFlashTile(int slot)
 {
-    ax::Rect tile;
     const std::string row = "unit_panel" + std::to_string(slot);
-    if (_uiLayer == nullptr || _ui == nullptr || !_ui->layoutRect(row, tile))
+    const std::optional<layout::LayoutRect> tile =
+        (_uiLayer != nullptr && _ui != nullptr) ? _ui->resolveRowRect(row, {}) : std::nullopt;
+    if (!tile)
     {
         printf("BATTLE_TOUCH: slot %d flash -- %s is not resolvable, no highlight\n", slot, row.c_str());
         return;
@@ -5817,8 +6430,8 @@ void MainScene::battleFlashTile(int slot)
     }
     flash->setAnchorPoint(Vec2(0.0f, 0.0f));
     // centred on the tile, in the TILE's own space (the overhang is 8 px a side)
-    flash->setPosition(Vec2(-(flash->getContentSize().width - tile.size.width) * 0.5f,
-                            -(flash->getContentSize().height - tile.size.height) * 0.5f));
+    flash->setPosition(
+        Vec2(-(flash->getContentSize().width - tile->w) * 0.5f, -(flash->getContentSize().height - tile->h) * 0.5f));
     tileNode->addChild(flash, 0);
     flash->setOpacity(255);
     // `playPanelAnime`'s own timeline: full opacity for 0.1 s, then out over 0.1 s. The client keeps a cached
@@ -5833,10 +6446,12 @@ void MainScene::battleTouchApply(const BattleTouchResult& r)
 {
     if (r.kind == BattleTouchResult::Kind::ShowNavi)
     {
-        ax::Rect tile;
         const std::string row = "unit_panel" + std::to_string(r.slot);
-        if (_flickNavi && _ui && _ui->layoutRect(row, tile))
-            _flickNavi->show(tile, r.slot);
+        const std::optional<layout::LayoutRect> tile =
+            (_flickNavi && _ui) ? _ui->resolveRowRect(row, {}) : std::nullopt;
+        if (tile)
+            // BattleFlickNavi is a battle widget: y-up rect, converted at the boundary.
+            _flickNavi->show(layout::toSceneRect(*tile, _ui->frame()), r.slot);
         else
             printf("FLICKNAVI: hold fired for slot %d but %s is not resolvable -- nothing shown\n", r.slot,
                    row.c_str());
@@ -6344,32 +6959,56 @@ void MainScene::showSkillBanner(const std::string& text, bool enemy)
 
 void MainScene::update(float delta)
 {
+    if (_modeFlowStage == 0 && _frames >= _modeFlowAt)
+    {
+        _modeFlowStage = 1;
+        g_battleCaller = "vortex";
+        requestSceneMode("battle");
+    }
+    else if (_modeFlowStage == 1 && _router != nullptr && !_router->isTransitioning() &&
+             dynamic_cast<BattleScreen*>(_router->currentMutable()) != nullptr)
+    {
+        printf("BATTLEROUTE: BattleScreen routed; opening the result sequence\n");
+        fflush(stdout);
+        _resultProbeAuto = true;
+        beginResultSequence();
+        _modeFlowStage = 3;
+    }
+    else if (_modeFlowStage == 3 && _router != nullptr && !_router->isTransitioning() &&
+             _router->current() != nullptr && !_resultFlow && std::string(_router->current()->debugName()) == "vortex")
+    {
+        _modeFlowStage = 4;
+        printf("BATTLEROUTE: complete -- Vortex -> BattleScreen -> result -> Vortex\n");
+        fflush(stdout);
+    }
     if (_pendingVortexExit)
     {
         _pendingVortexExit = false;
+        if (_router)
+            _router->update(kFixedDelta);
         returnToMissionSelect();
         return;
     }
-    if (_pendingResultAdvance && _resultFlow != nullptr)
+    if (_pendingResultAdvance && _resultFlow != nullptr && _router != nullptr && !_router->isTransitioning() &&
+        !_transitioning)
     {
-        _pendingResultAdvance = false;
-        // The observed hand-over is a small fade out, the (instant) load, then a fade in -- one implementation, shared
-        // with the probe (`result::swapWithFade`).
-        result::swapWithFade(this, [this] {
-            result::Page* next = _resultFlow != nullptr ? _resultFlow->advance() : nullptr;
-            if (next == nullptr)
-            {
-                // The client's `exitResult` returns to the screen the battle was entered from -- here the mission
-                // selector. Deferred: this runs inside a fade action, so a scene change here would tear it down.
-                _pendingVortexExit = true;
-                return;
-            }
+        _pendingResultAdvance              = false;
+        std::unique_ptr<result::Page> next = _resultFlow->advanceOwned();
+        if (!next)
+        {
+            // The client's `exitResult` returns to the screen the battle was entered from -- here the mission
+            // selector, via the mode carrier; the page stays until that replaces the scene.
+            _pendingVortexExit = true;
+        }
+        else
+        {
             next->setNextAction([this] { _pendingResultAdvance = true; });
-            _resultHost = std::make_unique<UiSlotHost>(this);
-            next->build(*_resultHost);
-            _resultPageRows = next->rowsBuilt();
-            std::printf("HANDOVER: advanced to '%s' (%d rows)\n", _resultFlow->currentPageName(), next->rowsBuilt());
-        });
+            // scrimFade transition set at beginResultSequence; a refused route is reported, never left pending.
+            if (!_router->changeScreenOwned(std::move(next), true))
+                std::printf("HANDOVER: router refused the result advance (busy transition)\n");
+            else
+                _pendingResultLog = true;
+        }
     }
     // The client recomputes the footer enables and the unit panels EVERY frame (`updateFooterBtn` 0x1aff014,
     // `updateUnitPanel` 0x1affa9c). Without this the state only moved when a button was pressed.
@@ -6405,7 +7044,42 @@ void MainScene::update(float delta)
         }
     }
     (void)delta;  // determinism: see kFixedDelta
-    advanceFade();
+    if (_router)
+        _router->update(kFixedDelta);
+    if (_pendingResultExitCleanup && _router != nullptr && !_router->isTransitioning())
+    {
+        _pendingResultExitCleanup = false;
+        _resultFlow.reset();
+        _battleMode           = false;
+        _resultPageRows       = -1;
+        _pendingResultAdvance = false;
+        _pendingResultLog     = false;
+        _resultProbeAuto      = false;
+        _resultProbeTicks     = 0;
+    }
+    if (_pendingResultLog && _router != nullptr && !_router->isTransitioning())
+    {
+        auto* page = dynamic_cast<result::Page*>(_router->currentMutable());
+        if (page != nullptr)
+        {
+            _resultPageRows   = page->rowsBuilt();
+            _pendingResultLog = false;
+            std::printf("HANDOVER: advanced to '%s' (%d rows)\n", _resultFlow->currentPageName(), page->rowsBuilt());
+        }
+    }
+    if (_resultProbeAuto && _router != nullptr && !_router->isTransitioning() && !_transitioning &&
+        !_pendingResultAdvance && !_pendingVortexExit)
+    {
+        if (++_resultProbeTicks >= 18)
+        {
+            _resultProbeTicks = 0;
+            if (auto* page = dynamic_cast<result::Page*>(_router->currentMutable()))
+            {
+                std::printf("RESULTLIVE: Next on '%s'\n", page->debugName());
+                page->pressNext();
+            }
+        }
+    }
     tickPendingBgm(kFixedDelta);
     if (_skillBannerFrames > 0 && --_skillBannerFrames == 0 && _skillBanner != nullptr)
         _skillBanner->setVisible(false);
@@ -6418,6 +7092,8 @@ void MainScene::update(float delta)
     // the isolation screen's A/B split view drives BOTH its arms on this same clock
     if (_fxAb != nullptr)
         _fxAb->tick(kFixedDelta);
+    // the UI effect layers (the result pages' top light, `setGradation`)
+    fx::UiEffectLayer::tickLive(kFixedDelta);
     // the battle's skill-effect schedule and its emitters. BEFORE the touch/actor ticks, so a schedule created
     // later in this update waits its full frame count (created at frame N with wait F, it fires on N+F).
     if (_battleEffects)
@@ -7369,7 +8045,16 @@ void MainScene::update(float delta)
                         "PROBE_UI_ACT: frame %d -> activate('%s') on %s\n", _frames, a.second.c_str(),
                         target == _ui ? "the base screen" : (s_titleInfoUi ? "the info screen" : "the ability menu"));
                     fflush(stdout);
-                    target->activate(a.second);
+                    bool activated = target->activate(a.second);
+                    if (!activated && _router != nullptr)
+                    {
+                        UiChrome& chrome = _router->host().chrome();
+                        if (chrome.header() != nullptr)
+                            activated = chrome.header()->activate(a.second);
+                        if (!activated && chrome.footer() != nullptr)
+                            activated = chrome.footer()->activate(a.second);
+                    }
+                    (void)activated;
                 }
             // The player state is a TABLE, not a constant: `PROBE_PLAYER_RELOAD=<frame>` re-reads it mid-run, so an
             // edit reaches the screen without a rebuild -- the change -> observe loop a dev console needs.
@@ -7377,13 +8062,16 @@ void MainScene::update(float delta)
                 if (_frames == std::atoi(rl))
                 {
                     playerState().reload();
-                    if (_ui)
+                    UiScene* headerUi = _router != nullptr ? _router->host().chrome().header() : nullptr;
+                    if (headerUi == nullptr)
+                        headerUi = _ui;
+                    if (headerUi)
                     {
                         for (const auto& t : headerPlayerTexts())
                             printf("PROBE: header reload %-22s -> '%s'%s\n", t.first.c_str(), t.second.c_str(),
-                                   _ui->setRowText(t.first, t.second) ? "" : " (row has no label)");
-                        _ui->setRowFill("header_stamina_bar", staminaRate());
-                        _ui->setRowFill("header_exp_bar", expRate());
+                                   headerUi->setRowText(t.first, t.second) ? "" : " (row has no label)");
+                        headerUi->setRowFill("header_stamina_bar", staminaRate());
+                        headerUi->setRowFill("header_exp_bar", expRate());
                     }
                 }
             if (_frames == defFrame)
@@ -7391,25 +8079,41 @@ void MainScene::update(float delta)
                 // Hold a control so a capture shows its pressed (`_btn2`) graphic.
                 if (const char* pr = std::getenv("PROBE_UI_PRESS"))
                     _ui->press(pr, true);
-                // Drive the REAL touch walk at a design-space point - the instrument for a hit-test
-                // finding (an inert label's rect used to swallow the button underneath its centre).
+                // Drive the REAL touch walk at a LAYOUT-space point (top-left, y-down) - the instrument for a
+                // hit-test finding (an inert label's rect used to swallow the button underneath its centre).
                 if (const char* pt = std::getenv("PROBE_TOUCH"))
                 {
                     const std::string s2(pt);
-                    const auto comma       = s2.find(',');
-                    const float tx         = (float)std::atof(s2.substr(0, comma).c_str());
-                    const float ty         = (float)std::atof(s2.substr(comma + 1).c_str());
-                    const std::string took = target->handleTouchAt(tx, ty);
+                    const auto comma = s2.find(',');
+                    const float tx   = (float)std::atof(s2.substr(0, comma).c_str());
+                    const float ty   = (float)std::atof(s2.substr(comma + 1).c_str());
+                    const layout::LayoutPoint tp{tx, ty};  // LAYOUT top-left y-down: the walk's own space
+                    UiScene* touchScene = target;
+                    std::string took    = touchScene->handleTouchAt(tp);
+                    if (took.empty() && _router != nullptr)
+                    {
+                        UiChrome& chrome = _router->host().chrome();
+                        for (UiScene* alt : {chrome.header(), chrome.footer()})
+                            if (alt != nullptr && alt != touchScene)
+                            {
+                                took = alt->handleTouchAt(tp);
+                                if (!took.empty())
+                                {
+                                    touchScene = alt;
+                                    break;
+                                }
+                            }
+                    }
                     // the probe runs a COMPLETE click: `handleTouchAt` is the down phase only, and the release is
                     // where the trigger fires, so the probe goes through `handlePointerUp` like a real pointer.
-                    target->handlePointerUp(tx, ty);
+                    touchScene->handlePointerUp(tp);
                     printf("PROBE_TOUCH: (%.0f,%.0f) -> %s\n", tx, ty,
                            took.empty() ? "(nothing consumed it)" : took.c_str());
                     fflush(stdout);
                 }
             }
-            // `PROBE_SWIPE` -- the gesture instrument: down at (x1,y1), `frames` moves, up at (x2,y2) with an
-            // EXPLICIT elapsed time. Format `x1,y1,x2,y2[,frames[,elapsedMs]]`, defaults 6 frames / 200 ms.
+            // `PROBE_SWIPE` -- gesture instrument: down (x1,y1), `frames` moves, up (x2,y2) with EXPLICIT ms, all
+            // LAYOUT top-left y-down. Format `x1,y1,x2,y2[,frames[,ms]]`, defaults 6 frames / 200 ms.
             static bool swipeParsed  = false;
             static bool swipeEnabled = false;
             static bool swipeActive  = false;
@@ -7460,7 +8164,7 @@ void MainScene::update(float delta)
                 {
                     swipeActive           = true;
                     swipeStart            = _frames;
-                    const std::string tok = target->handleTouchAt(sw[0], sw[1]);
+                    const std::string tok = target->handleTouchAt(layout::LayoutPoint{sw[0], sw[1]});
                     printf("PROBE_SWIPE: down (%.0f,%.0f) -> %s\n", sw[0], sw[1],
                            tok.empty() ? "(nothing consumed it)" : tok.c_str());
                     fflush(stdout);
@@ -7471,19 +8175,20 @@ void MainScene::update(float delta)
                     if (step >= 1 && step <= swipeSteps)
                     {
                         const float t = (float)step / (float)swipeSteps;  // interpolate the move stream
-                        target->handlePointerMove(sw[0] + (sw[2] - sw[0]) * t, sw[1] + (sw[3] - sw[1]) * t);
+                        target->handlePointerMove(
+                            layout::LayoutPoint{sw[0] + (sw[2] - sw[0]) * t, sw[1] + (sw[3] - sw[1]) * t});
                     }
                     else if (step > swipeSteps)
                     {
                         swipeActive = false;
-                        target->handlePointerUp(sw[2], sw[3], swipeMs);
+                        target->handlePointerUp(layout::LayoutPoint{sw[2], sw[3]}, swipeMs);
                         printf("PROBE_SWIPE: up (%.0f,%.0f) after %d frame(s)\n", sw[2], sw[3], step);
                         fflush(stdout);
                     }
                 }
             }
-            // `PROBE_HOLD` -- press at (x,y), hold `frames` updates with NO movement, release: the hold clock lives
-            // in `MainScene::update` (`BattleTouch::tick`), so 24 updates at 60 Hz raise the flick navi. Default 30.
+            // `PROBE_HOLD` -- press at (x,y) LAYOUT top-left y-down, hold `frames` updates with NO movement, then
+            // release: the hold clock lives in `MainScene::update` (`BattleTouch::tick`). Default 30.
             static bool holdParsed  = false;
             static bool holdEnabled = false;
             static bool holdActive  = false;
@@ -7519,7 +8224,7 @@ void MainScene::update(float delta)
                 {
                     holdActive           = true;
                     holdStart            = _frames;
-                    const std::string tk = target->handleTouchAt(hx, hy);
+                    const std::string tk = target->handleTouchAt(layout::LayoutPoint{hx, hy});
                     printf("PROBE_HOLD: down (%.0f,%.0f) -> %s\n", hx, hy,
                            tk.empty() ? "(nothing consumed it)" : tk.c_str());
                     fflush(stdout);
@@ -7527,7 +8232,7 @@ void MainScene::update(float delta)
                 else if (holdActive && _frames - holdStart >= holdFrames)
                 {
                     holdActive = false;
-                    target->handlePointerUp(hx, hy);
+                    target->handlePointerUp(layout::LayoutPoint{hx, hy});
                     printf("PROBE_HOLD: up (%.0f,%.0f) after %d update(s)\n", hx, hy, _frames - holdStart);
                     fflush(stdout);
                 }
@@ -7536,6 +8241,15 @@ void MainScene::update(float delta)
     }
     if (!liveMode() && _frames % captureEvery() == 0 && _frames <= captureMax())
         capture(_frames);
+
+    // The unit-top route's screens are UiScreens under the rack, not `_ui`: PROBE_TOUCH drives them through
+    // the route (the pushed unit menu takes the click while it is open).
+    if (_router != nullptr)
+        if (auto* rs = dynamic_cast<RouterScreen*>(_router->currentMutable()))
+        {
+            rs->tick();  // the deferred unit-menu close lands OUTSIDE the menu's own callback
+            rs->probeTouchStep(_frames);
+        }
 
     // The splash's headless clicks; then the advance gate. The client polls `getNumberOfRunningActions()`
     // (`StartupScene::updateEvent`), and a click short-circuits it (`skipSplash`).
@@ -7557,7 +8271,8 @@ void MainScene::update(float delta)
         startSplashLogo(_splashState + 1);
     }
 
-    if (_frames >= maxFrames(_uiMode || _battleMode || _unitDetailMode || _titleMode || _splashMode))
+    if (_frames >=
+        maxFrames(_uiMode || _battleMode || _unitDetailMode || _titleMode || _splashMode || _resultFlow != nullptr))
     {
         printf("PROBE: advanced %d frames, exiting\n", _frames);
         fflush(stdout);
@@ -7576,7 +8291,10 @@ void MainScene::visit(AxRenderArg renderState, const ax::Mat4& parentTransform, 
     // the isolation screen's A/B split view runs its own EffectManager on the same pass
     if (_fxAb != nullptr)
         _fxAb->beginPass(renderState, _globalZOrder);
+    // the UI effect layers' managers (the result pages' top light)
+    fx::UiEffectLayer::beginLivePass(renderState, _globalZOrder);
     Scene::visit(renderState, parentTransform, parentFlags);
+    fx::UiEffectLayer::endLivePass(renderState, _globalZOrder);
     if (_battleEffects)
         _battleEffects->endPass(renderState, _globalZOrder);
     if (_fxAb != nullptr)
@@ -7657,21 +8375,43 @@ void MainScene::beginResultSequence()
             "%zu unit gain(s)\n",
             model.challenges().size(), model.unitGains().size());
     }
-    _resultHost        = std::make_unique<UiSlotHost>(this);
-    result::Page* page = _resultFlow->start();
-    if (page == nullptr)
+    if (_router == nullptr)
+        return;
+    SlotTransition spec;
+    spec.slideWork      = false;
+    spec.slideSubHeader = false;
+    spec.fadeStep       = 0;
+    spec.scrimFade      = 0.12f;
+    _router->setTransition(spec);
+    if (_input != nullptr)
+        _input->setInitialized(true);
+    std::unique_ptr<result::Page> page = _resultFlow->startOwned();
+    if (!page)
     {
         std::printf("HANDOVER: form %s declares no page\n", _resultFlow->form().key);
         return;
     }
-    // NEXT on the live path. DEFERRED: `Flow::advance` deletes the page it leaves and this runs inside that page's tap
-    // handler, so the swap happens next frame, after the click has unwound.
-    page->setNextAction([this] { _pendingResultAdvance = true; });
-    page->build(*_resultHost);
-    _resultPageRows = page->rowsBuilt();
+    result::Page* raw = page.get();
+    raw->setNextAction([this] { _pendingResultAdvance = true; });
+    if (!_router->changeScreenOwned(std::move(page), false))
+    {
+        std::printf("HANDOVER: router refused the result page (busy transition)\n");
+        return;
+    }
     if (_battleCanvasNode != nullptr)
+    {
+        setSceneInputRecursive(_battleCanvasNode, false);
         _battleCanvasNode->setVisible(false);
+    }
+    if (_battleInfoUi != nullptr)
+    {
+        _battleInfoUi->setInputEnabled(false);
+        _battleInfoUi->setVisible(false);
+    }
+    if (_ui != nullptr)
+        _ui->setInputEnabled(false);
+    _resultPageRows = raw->rowsBuilt();
     std::printf("HANDOVER: form=%s page=%s rows=%d/%d -- the battle canvas is hidden, the page owns the screen\n",
-                _resultFlow->form().key, _resultFlow->currentPageName(), page->rowsBuilt(), page->rowsAsked());
+                _resultFlow->form().key, _resultFlow->currentPageName(), raw->rowsBuilt(), raw->rowsAsked());
     std::fflush(stdout);
 }

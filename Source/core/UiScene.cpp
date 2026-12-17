@@ -11,6 +11,7 @@
 #include "BattleDamageDisplay.h"  // fontPath(enum) -- the client's FONT_RESOURCE_PATH mapping
 #include "BitmapNumber.h"         // the bitmap-font label (the client's BitmapLabelEx)
 #include "ClientText.h"           // the client's text metrics + supersampling, one home
+#include "UiCommons.h"            // shared label primitives (labelAt/fittedLabel/wrappedLabelAt/anchorFor)
 #include "Resolution.h"           // probeResW/probeResH, to print the design size beside the raw pointer point
 #include "core/Log.h"
 #include "res/ResourceProvider.h"
@@ -301,59 +302,12 @@ std::vector<Row> parseCsv(const std::string& text)
     return rows;
 }
 
-// Axmol's origin is bottom-left; the CSV is top-left. Anchor (0,0) + this y maps the box directly.
-float axmolY(const Row& r, float designH)
-{
-    return designH - r.y - r.h;
-}
-
-// The deliberate per-row y delta, in DESIGN space (negative = up); zero unless `cfg.rowYOffset` names it --
+// The deliberate per-row y delta, in LAYOUT space (negative = up); zero unless `cfg.rowYOffset` names it --
 // the sub-header's derived translation (`UiScene.h`, `MainScene.cpp` `makeTitleInfoUi`).
 float yOff(const UiLayoutConfig& cfg, const std::string& rowName)
 {
     auto it = cfg.rowYOffset.find(rowName);
     return it == cfg.rowYOffset.end() ? 0.0f : it->second;
-}
-
-// 3x3 label alignment = the reference point shifted by the MEASURED text width and FONT SIZE (line-height
-// proxy); `LayoutUtils::drawString` 0x1a306ec, table 0x2f34c30.
-static void applyLabelAlign(int align, float& x, float& y, float measuredWidth, float fontSize)
-{
-    switch (align)
-    {
-    case 2:
-        x -= measuredWidth * 0.5f;
-        break;  // h-centre
-    case 3:
-        x -= measuredWidth;
-        break;  // h-right
-    case 4:
-        y -= fontSize * 0.5f;
-        break;  // v-centre
-    case 5:
-        x -= measuredWidth * 0.5f;
-        y -= fontSize * 0.5f;
-        break;  // centre
-    case 6:
-        x -= measuredWidth;
-        y -= fontSize * 0.5f;
-        break;  // right + v-centre
-    // 7 and 8 as the `GraphicUtils::drawString` jump table has them (`0x1a3075c` = h-centre then the shared
-    // `y -= fs` tail, `0x1a30770` = that tail alone), not in compass order: 7 is h-centre+bottom, 8 bottom only.
-    case 7:
-        x -= measuredWidth * 0.5f;
-        y -= fontSize;
-        break;  // h-centre + bottom
-    case 8:
-        y -= fontSize;
-        break;  // bottom
-    case 9:
-        x -= measuredWidth;
-        y -= fontSize;
-        break;  // right + bottom
-    default:
-        break;  // outside 2..9: the reference point IS the text's top-left
-    }
 }
 
 Node* buildRow(Node* host,
@@ -362,6 +316,7 @@ Node* buildRow(Node* host,
                bool fromFallback,
                Stats& st,
                const std::map<std::string, Row>& refRows,
+               const std::map<std::string, layout::LayoutRect>& rects,
                const UiLayoutConfig& cfg)
 {
     const char* src = fromFallback ? "fallback" : (e ? "xml" : "csv");
@@ -375,14 +330,15 @@ Node* buildRow(Node* host,
         if (!fnt.empty())
             if (auto* bmp = BitmapNumber::create(fnt, "0"))
             {
-                bmp->setAnchorPoint(Vec2(1, 0));
-                bmp->setPosition(Vec2(r.x + r.w, axmolY(r, cfg.designH)));
+                const layout::LayoutFrame f = layout::LayoutFrame::root(cfg.designH);
+                layout::placeNodeAnchor(bmp, f, {r.x + r.w, r.y + r.h}, Vec2(1, 0));
                 bmp->setLocalZOrder(50);  // text over the gauge art: csv order puts the bar after this row
                 host->addChild(bmp);
                 ++st.labels;
                 ++st.instantiated;
-                printf("%s: row %s bitmap number font %d at (%.0f,%.0f) [%s]\n", tag, r.name.c_str(), nf->second,
-                       r.x + r.w, axmolY(r, cfg.designH), src);
+                const ax::Vec2 sp = layout::toScenePoint({r.x + r.w, r.y + r.h}, f);
+                printf("%s: row %s bitmap number font %d at (%.0f,%.0f) [%s]\n", tag, r.name.c_str(), nf->second, sp.x,
+                       sp.y, src);
                 return bmp;
             }
         const std::string fontId = std::to_string(nf->second);
@@ -407,28 +363,66 @@ Node* buildRow(Node* host,
 
         auto specIt      = cfg.labelSpecs.find(r.name);
         const auto* spec = (specIt != cfg.labelSpecs.end()) ? &specIt->second : nullptr;
-        // The client passes an explicit point size for some rows and reads the layout's own for others,
-        // so a spec may override; `label_ver` is the one recovered case where they differ (code 18, csv 20).
-        float fs =
-            (spec && spec->hasFontSize) ? static_cast<float>(spec->pointSize) : (r.fontSize > 0 ? r.fontSize : 20.0f);
-        const bool listPath =
+        const bool listPathRow =
             std::find(cfg.listPathRows.begin(), cfg.listPathRows.end(), r.name) != cfg.listPathRows.end();
-        if (listPath)
-            fs = (fs <= 6.0f ? fs : fs - 5.0f);  // `TextManager::adjustFontSize`: a requested 24 DRAWS 19
-        // Client line metrics + supersampled rasterisation (DEPARTURES 2), `rasterSize(fs)` x
-        // `designScale()`: every measure stays in DESIGN units; SIZE is the row's/spec's, not `adjustFontSize`.
-        const float fsRaster = ClientText::rasterSize(fs);
-        Label* l             = Label::createWithTTF(text, cfg.fontPath, fsRaster);
-        if (l)
+        const bool boxed    = spec != nullptr && spec->boxFit != UiLayoutConfig::LabelBoxFit::None;
+        const bool listSize = listPathRow || boxed;  // List/FixWidth/FixSize families all run adjustFontSize
+        const float askedFs =
+            (spec && spec->hasFontSize) ? static_cast<float>(spec->pointSize) : (r.fontSize > 0 ? r.fontSize : 20.0f);
+        int cr = 255, cg = 255, cb = 255;
+        if (e && e->hasRgb)
         {
-            ClientText::applyTo(l, cfg.fontPath, fsRaster, /*wordWrap=*/false);  // no box -> one line
-            ++st.ttfLabels;
+            cr = e->r;
+            cg = e->g;
+            cb = e->b;
+        }
+        if (spec && spec->hasColor)
+        {
+            cr = spec->r;
+            cg = spec->g;
+            cb = spec->b;
+        }
+        int drawnPx = static_cast<int>(std::lround(listSize ? ClientText::drawnSize(askedFs) : askedFs));
+        if (drawnPx < 1)
+            drawnPx = 1;
+        const ax::Color32 colour(cr, cg, cb, 255);
+        bool wrapped = false;
+        Label* l     = nullptr;
+        if (boxed && spec->boxFit == UiLayoutConfig::LabelBoxFit::Width && r.w > 0.0f)
+            l = uicommon::fittedLabel(text, static_cast<int>(std::lround(askedFs)), r.w, colour, &drawnPx);
+        else if (boxed && spec->boxFit == UiLayoutConfig::LabelBoxFit::Height)
+        {
+            if (r.w > 0.0f)
+            {
+                drawnPx = static_cast<int>(
+                    std::lround(ClientText::fitFontSize(text, cfg.fontPath, static_cast<float>(drawnPx), r.h, r.w)));
+                l       = uicommon::wrappedLabelAt(text, drawnPx, r.w, colour);
+                wrapped = true;
+            }
+            else
+                l = uicommon::labelAt(text, drawnPx, colour);
         }
         else
+            l = uicommon::labelAt(text, drawnPx, colour);
+        if (l != nullptr)
+            ++st.ttfLabels;
+        else
         {
-            // Same raster size, and the design scale is applied below for both: a fallback may change the FACE,
-            // never the geometry -- otherwise the fit/align measures halve and the version label walks off-screen.
-            l = Label::createWithSystemFont(text, "sans-serif", fsRaster);
+            const float raster = ClientText::rasterSize(static_cast<float>(drawnPx));
+            l = wrapped
+                    ? Label::createWithSystemFont(text, "sans-serif", raster, Vec2(ClientText::rasterSize(r.w), 0.0f),
+                                                  TextHAlignment::LEFT, TextVAlignment::TOP)
+                    : Label::createWithSystemFont(text, "sans-serif", raster);
+            if (l != nullptr)
+            {
+                ClientText::applyTo(l, cfg.fontPath, raster, wrapped);
+                l->setScale(ClientText::designScale());
+#if AX_PROBE_LINE == 3
+                l->setColor(Color32(cr, cg, cb));
+#else
+                l->setColor(Color3B(cr, cg, cb));
+#endif
+            }
             if (logx::once(cfg.fontPath))
                 logx::emit(logx::Cat::Content, logx::Level::Error, "content.missing",
                            logx::fmt("%s: label '%s' - TTF '%s' did not load; system font at the same raster size "
@@ -437,24 +431,13 @@ Node* buildRow(Node* host,
                            {{"logical", cfg.fontPath}, {"kind", "font"}, {"row", r.name}});
             ++st.systemLabels;
         }
-        if (l)
-            l->setScale(ClientText::designScale());
         if (!l)
         {
             printf("%s: label creation failed for '%s'\n", tag, r.name.c_str());
             return nullptr;
         }
-        if (e && e->hasRgb)
-        {
-#if AX_PROBE_LINE == 3
-            l->setColor(Color32(e->r, e->g, e->b));
-#else
-            l->setColor(Color3B(e->r, e->g, e->b));  // 2.x has no Color32
-#endif
-        }
-        l->setAnchorPoint(Vec2(0, 0));
-        // Positioning: the row's rect is a REFERENCE point (per-row fractions), shifted by the measured text,
-        // then y-down -> y-up; no spec = row bottom-left. `spec->refRow` may name a non-label row.
+        const float textW = l->getContentSize().width * ClientText::designScale();
+        const float textH = l->getContentSize().height * ClientText::designScale();
         const Row* refRow = &r;
         if (spec != nullptr && !spec->refRow.empty())
         {
@@ -467,120 +450,113 @@ Node* buildRow(Node* host,
                                      r.name.c_str(), spec->refRow.c_str()),
                            {{"logical", spec->refRow}, {"kind", "csv_row"}, {"row", r.name}});
         }
-        float nodeX = r.x;
-        // The no-spec path positions from the row directly, so the derived translation applies here too --
-        // else `sub_header_label` stays at its authored y while the plate moves.
-        float nodeY = axmolY(r, cfg.designH) - yOff(cfg, r.name);
+        const layout::LayoutFrame f = layout::LayoutFrame::root(cfg.designH);
+        // The label's anchor point in LAYOUT space + the Axmol anchor it carries; each branch fills both and
+        // `placeNodeAnchor` does the single y-flip. Default = the row's bottom-left, the label's own anchor.
+        layout::LayoutPoint anchorPt{r.x, r.y + r.h + yOff(cfg, r.name)};
+        ax::Vec2 axAnchor = l->getAnchorPoint();
         if (spec != nullptr && spec->tightContent)
         {
-            // ---- the content box IS the text (UiScene.h) ----
-            // No setDimensions/override: (LEFT,TOP)+ANCHOR_MIDDLE; `createStringLabelScaleToFit` shrinks at 0x1a4805c.
+            // Mini-button tight-content path: content box is the text; shrink-only to the button's rect.
             const float boxW = spec->boxFromRefRow ? refRow->w : r.w;
             const float boxH = spec->boxFromRefRow ? refRow->h : r.h;
-            const float lx   = refRow->x + refRow->w * spec->ax;   // the recovered reference point: the
-            const float lty  = refRow->y + refRow->h * spec->ay +  // BUTTON row's centre, layout space
-                               yOff(cfg, r.name);                  // the per-row y departure (0 unless moved)
-            // The content size is in RASTER pixels (the label was created at `rasterSize(fs)`); the box is in
-            // DESIGN units, so divide back before comparing -- and fold the supersample scale into the fit.
-            const float cw = l->getContentSize().width * ClientText::designScale();
-            const float ch = l->getContentSize().height * ClientText::designScale();
-            float fit      = 1.0f;
-            if (cw > boxW)
-                fit = std::min(fit, boxW / cw);
-            if (ch > boxH)
-                fit = std::min(fit, boxH / ch);
+            const float lx   = refRow->x + refRow->w * spec->ax;
+            const float lty  = refRow->y + refRow->h * spec->ay + yOff(cfg, r.name);
+            float fit        = 1.0f;
+            if (textW > boxW)
+                fit = std::min(fit, boxW / textW);
+            if (textH > boxH)
+                fit = std::min(fit, boxH / textH);
             l->setScale(fit * ClientText::designScale());
-            l->setAnchorPoint(Vec2(0.5f, 0.5f));
-            nodeX = lx;
-            nodeY = cfg.designH - lty;
-            if (spec->hasColor)
-            {
-#if AX_PROBE_LINE == 3
-                l->setColor(Color32(spec->r, spec->g, spec->b));
-#else
-                l->setColor(Color3B(spec->r, spec->g, spec->b));
-#endif
-            }
+            anchorPt          = {lx, lty};
+            axAnchor          = Vec2(0.5f, 0.5f);
+            const ax::Vec2 sp = layout::toScenePoint(anchorPt, f);
             printf(
                 "%s: button-label '%-16s' ref='%s' refPoint=(%.0f,%.0f) box=%.0fx%.0f text=%.0fx%.0f "
                 "scaleToFit=%.3f (tight content, client anchor) at (%.0f,%.0f)\n",
-                tag, r.name.c_str(), refRow->name.c_str(), lx, lty, boxW, boxH, cw, ch, fit, nodeX, nodeY);
+                tag, r.name.c_str(), refRow->name.c_str(), lx, lty, boxW, boxH, textW, textH, fit, sp.x, sp.y);
+        }
+        else if (boxed)
+        {
+            const int align       = spec->align;
+            const ax::Vec2 anchor = uicommon::TextRow::anchorFor(align);
+            const Row* boxRow     = spec->boxFromRefRow ? refRow : &r;
+            const float boxTop    = boxRow->y + yOff(cfg, r.name);
+            anchorPt              = {boxRow->x + anchor.x * boxRow->w, boxTop + (1.0f - anchor.y) * boxRow->h};
+            axAnchor              = anchor;
+            const ax::Vec2 sp     = layout::toScenePoint(anchorPt, f);
+            printf("%s: boxed row '%s' fit=%s font %d (asked %.0f -> adjustFontSize/fit) align %d at (%.0f,%.0f)\n",
+                   tag, r.name.c_str(), spec->boxFit == UiLayoutConfig::LabelBoxFit::Width ? "width" : "height",
+                   drawnPx, askedFs, align, sp.x, sp.y);
+        }
+        else if (listPathRow)
+        {
+            const int align       = spec != nullptr ? spec->align : 4;
+            const ax::Vec2 anchor = uicommon::TextRow::anchorFor(align);
+            const float refX      = spec != nullptr ? refRow->x + refRow->w * spec->ax : r.x;
+            const float refY      = spec != nullptr ? refRow->y + refRow->h * spec->ay + yOff(cfg, r.name)
+                                                    : r.y + r.h * 0.5f + yOff(cfg, r.name);
+            anchorPt              = {refX, refY};
+            axAnchor              = anchor;
+            const ax::Vec2 sp     = layout::toScenePoint(anchorPt, f);
+            printf(
+                "%s: list-path row '%s' font %d (asked %.0f -> adjustFontSize) align %d anchor=(%.1f,%.1f) at "
+                "(%.0f,%.0f)\n",
+                tag, r.name.c_str(), drawnPx, askedFs, align, anchor.x, anchor.y, sp.x, sp.y);
         }
         else if (spec != nullptr)
         {
-            float lx  = r.x + r.w * spec->ax;
-            float lty = r.y + r.h * spec->ay + yOff(cfg, r.name);  // LAYOUT space, y down; + departure
-            // ...and the measured text width is converted back to design units for the same reason.
-            applyLabelAlign(spec->align, lx, lty, l->getContentSize().width * ClientText::designScale(), fs);
-            // After the shift (lx, lty) is the text's TOP-left, so its box is [lty, lty + fs).
-            nodeX = lx;
-            nodeY = cfg.designH - lty - fs;
-            if (spec->hasColor)
-            {
-#if AX_PROBE_LINE == 3
-                l->setColor(Color32(spec->r, spec->g, spec->b));
-#else
-                l->setColor(Color3B(spec->r, spec->g, spec->b));
-#endif
-            }
-            if (spec->hasShadow)
-            {
-                // The client's `shadowFlg` draws a second, offset copy rather than a real shadow.
-                if (Label* sh = Label::createWithTTF(text, cfg.fontPath, fsRaster))
-                {
-                    // The shadow copy must lay out identically to its original: same raster size, same
-                    // metrics, same scale -- only the position and the colour differ.
-                    ClientText::applyTo(sh, cfg.fontPath, fsRaster, /*wordWrap=*/false);
-                    sh->setScale(ClientText::designScale());
-#if AX_PROBE_LINE == 3
-                    sh->setColor(Color32(spec->sr, spec->sg, spec->sb));
-#else
-                    sh->setColor(Color3B(spec->sr, spec->sg, spec->sb));
-#endif
-                    sh->setAnchorPoint(Vec2(0, 0));
-                    // layout y is down, Axmol's is up - hence the negated offset
-                    sh->setPosition(Vec2(nodeX + spec->shx, nodeY - spec->shy));
-                    // Named for the deferred-row machinery: the shadow is a SIBLING (not `registerNode`), so
-                    // hiding the row alone leaves it on screen (`label_user_account` leaked in the fade).
-                    sh->setName(r.name + "#shadow");
-                    host->addChild(sh, rowZ(cfg, r.name) - 1);  // behind the main copy, at the row's own depth
-                    ++st.labels;
-                }
-            }
+            axAnchor = uicommon::TextRow::anchorFor(spec->align);
+            anchorPt = {refRow->x + refRow->w * spec->ax, refRow->y + refRow->h * spec->ay + yOff(cfg, r.name)};
         }
-        if (listPath)
+        layout::placeNodeAnchor(l, f, anchorPt, axAnchor);
+        const bool wantShadow = spec != nullptr && spec->hasShadow && !spec->tightContent;
+        const bool rowShadow  = !(spec != nullptr && spec->hasShadow) &&
+                                std::find(cfg.shadowRows.begin(), cfg.shadowRows.end(), r.name) != cfg.shadowRows.end();
+        if (wantShadow || rowShadow)
         {
-            // List path, align 4/5/6: the row box's MID-LINE, `(h - textH) * 0.5` from its top -- the label is not
-            // hung from the row's bottom (it was, which read as bottom-aligned in the title bar).
-            const float textH = l->getContentSize().height * ClientText::designScale();
-            nodeY             = axmolY(r, cfg.designH) + (r.h - textH) * 0.5f;
-            std::printf(
-                "%s: list-path row '%s' font %.0f (asked 24 -> adjustFontSize), centred on its %.0f-tall box: "
-                "text %.1f at y=%.1f (was hung from the box bottom at %.1f)\n",
-                tag, r.name.c_str(), fs, r.h, textH, nodeY, axmolY(r, cfg.designH));
-            if (Label* sh = dynamic_cast<Label*>(host->getChildByName(r.name + "#shadow")))
-                sh->setPosition(Vec2(nodeX + 1.0f, nodeY - 1.0f));
-        }
-        l->setPosition(Vec2(nodeX, nodeY));
-        // The listed rows are drawn twice: a BLACK copy at (+1,+1) behind the text (`GraphicUtils::drawString`'s
-        // shadow, 0x1a15490; layout y is down, Axmol's is up). A spec shadow above already did this.
-        if (!(spec && spec->hasShadow) &&
-            std::find(cfg.shadowRows.begin(), cfg.shadowRows.end(), r.name) != cfg.shadowRows.end())
-        {
-            if (Label* sh = Label::createWithTTF(text, cfg.fontPath, fsRaster))
+            const int sr  = wantShadow ? spec->sr : 0;
+            const int sg  = wantShadow ? spec->sg : 0;
+            const int sb  = wantShadow ? spec->sb : 0;
+            const int shx = wantShadow ? spec->shx : 1;
+            const int shy = wantShadow ? spec->shy : 1;
+            Label* sh     = nullptr;
+            if (boxed && spec->boxFit == UiLayoutConfig::LabelBoxFit::Height && r.w > 0.0f)
+                sh = uicommon::wrappedLabelAt(text, drawnPx, r.w, ax::Color32(sr, sg, sb, 255));
+            else
+                sh = uicommon::labelAt(text, drawnPx, ax::Color32(sr, sg, sb, 255));
+            if (sh != nullptr)
             {
-                ClientText::applyTo(sh, cfg.fontPath, fsRaster, /*wordWrap=*/false);
                 sh->setScale(l->getScale());
-                sh->setAnchorPoint(l->getAnchorPoint());
-#if AX_PROBE_LINE == 3
-                sh->setColor(Color32(0, 0, 0));
-#else
-                sh->setColor(Color3B(0, 0, 0));
-#endif
-                sh->setPosition(Vec2(nodeX + 1.0f, nodeY - 1.0f));
+                // The client's (+1,+1) shadow is layout (+shx,+shy) from the text's anchor point.
+                layout::placeNodeAnchor(
+                    sh, f, {anchorPt.x + static_cast<float>(shx), anchorPt.y + static_cast<float>(shy)}, axAnchor);
                 sh->setName(r.name + "#shadow");
-                host->addChild(sh, rowZ(cfg, r.name) - 1);  // behind the main copy, at the row's own depth
+                host->addChild(sh, rowZ(cfg, r.name) - 1);
                 ++st.labels;
+            }
+        }
+        // Client button-label glow (`LayoutUtils::createTopLayoutBtnM` 0x1a4aa08): a 9-slice
+        // `commonR_btnSquare_textGlow.png` (caps 41,0,1,30) behind the text, +44 wide, 56 tall.
+        if (std::find(cfg.textGlowRows.begin(), cfg.textGlowRows.end(), r.name) != cfg.textGlowRows.end())
+        {
+            std::string backName = r.name;
+            if (backName.size() >= 5 && backName.compare(backName.size() - 5, 5, "_text") == 0)
+                backName.replace(backName.size() - 5, 5, "_back");
+            if (const auto bIt = rects.find(backName); bIt != rects.end())
+            {
+                const float labelW = l->getContentSize().width * l->getScaleX();
+                const float glowW  = labelW + 44.0f;
+                const float glowX  = r.x + (r.w - glowW) * 0.5f - 2.0f;
+                const float glowY  = bIt->second.y + bIt->second.h * 0.5f + 10.0f;
+                if (auto* glow = ui::Scale9Sprite::createWithSpriteFrameName("commonR_btnSquare_textGlow.png",
+                                                                             Rect(41.0f, 0.0f, 1.0f, 30.0f)))
+                {
+                    glow->setContentSize(Vec2(glowW, 56.0f));
+                    glow->setName(r.name + "#glow");
+                    layout::placeNodeAnchor(glow, f, {glowX, glowY}, Vec2(0.0f, 1.0f));
+                    host->addChild(glow);
+                }
             }
         }
         host->addChild(l);
@@ -589,7 +565,8 @@ Node* buildRow(Node* host,
         // `at` is the NODE's position; `rowbox` the CSV row's authored rect -- for a `tightContent` label NOT the box
         // the client measured (the button-label line above), so calling it "at" was a contradiction.
         printf("%s: label  '%-18s' text='%s'%s rowbox=%.0fx%.0f at (%.0f,%.0f) [%s]\n", tag, r.name.c_str(),
-               text.c_str(), haveText ? " (supplied)" : (xmlText ? "" : " (placeholder)"), r.w, r.h, nodeX, nodeY, src);
+               text.c_str(), haveText ? " (supplied)" : (xmlText ? "" : " (placeholder)"), r.w, r.h, l->getPositionX(),
+               l->getPositionY(), src);
         return l;
     }
 
@@ -613,9 +590,8 @@ Node* buildRow(Node* host,
             box = Size(rs->second[0] * frac, rs->second[1]);
         if (auto* node = ui::Scale9Sprite::createWithSpriteFrameName(s9->second, caps))
         {
-            node->setAnchorPoint(Vec2(0, 0));
             node->setContentSize(box);
-            node->setPosition(Vec2(r.x, axmolY(r, cfg.designH)));
+            layout::placeNodeAnchor(node, layout::LayoutFrame::root(cfg.designH), {r.x, r.y + r.h}, Vec2(0, 0));
             host->addChild(node);
             ++st.sprites;
             ++st.instantiated;
@@ -639,9 +615,8 @@ Node* buildRow(Node* host,
         const bool codeWritten =
             std::find(cfg.codeWrittenArt.begin(), cfg.codeWrittenArt.end(), r.name) != cfg.codeWrittenArt.end();
         ax::Node* n = codeWritten ? static_cast<ax::Node*>(Sprite::create()) : static_cast<ax::Node*>(Node::create());
-        n->setAnchorPoint(Vec2(0, 0));
         n->setContentSize(Size(r.w, r.h));
-        n->setPosition(Vec2(r.x, axmolY(r, cfg.designH)));
+        layout::placeNodeAnchor(n, layout::LayoutFrame::root(cfg.designH), {r.x, r.y + r.h}, Vec2(0, 0));
         host->addChild(n);
         if (codeWritten)
         {
@@ -657,8 +632,9 @@ Node* buildRow(Node* host,
         else
         {
             ++st.empties;
-            printf("%s: anchor '%-18s' box=%.0fx%.0f at (%.0f,%.0f) [%s]\n", tag, r.name.c_str(), r.w, r.h, r.x,
-                   axmolY(r, cfg.designH), src);
+            const ax::Vec2 sp = layout::toScenePoint({r.x, r.y + r.h}, layout::LayoutFrame::root(cfg.designH));
+            printf("%s: anchor '%-18s' box=%.0fx%.0f at (%.0f,%.0f) [%s]\n", tag, r.name.c_str(), r.w, r.h, sp.x, sp.y,
+                   src);
         }
         ++st.instantiated;
         return n;
@@ -673,12 +649,11 @@ Node* buildRow(Node* host,
         const auto make9 = [](const std::string& f) -> Sprite* {
             return ui::Scale9Sprite::createWithSpriteFrameName(f, Rect(1.0f, 1.0f, 1.0f, 1.0f));
         };
-        const float bottom = axmolY(r, cfg.designH);  // the row's bottom edge, in axmol space
+        const layout::LayoutFrame fr = layout::LayoutFrame::root(cfg.designH);
         if (auto* track = make9(tf->second))
         {
-            track->setAnchorPoint(Vec2(0, 0));
             track->setContentSize(Size(r.w, r.h));
-            track->setPosition(Vec2(r.x, bottom));
+            layout::placeNodeAnchor(track, fr, {r.x, r.y + r.h}, Vec2(0, 0));
             host->addChild(track);  // no z: inserted BEFORE the fill, so equal z already puts it under -- a z of -1
                                     // would put it under the header PLATE too, which is added earlier in the csv
                                     // (`header_top_bg`), and that is exactly why the trough was invisible.
@@ -692,9 +667,8 @@ Node* buildRow(Node* host,
                        {{"logical", tf->second}, {"kind", "sprite_frame"}, {"row", r.name}});
         if (auto* fill = make9(frame))
         {
-            fill->setAnchorPoint(Vec2(0, 0));
             fill->setContentSize(Size(r.w * frac, r.h));
-            fill->setPosition(Vec2(r.x, bottom));
+            layout::placeNodeAnchor(fill, fr, {r.x, r.y + r.h}, Vec2(0, 0));
             host->addChild(fill);
             ++st.sprites;
             ++st.instantiated;
@@ -797,7 +771,6 @@ Node* buildRow(Node* host,
     const float fw   = s->getContentSize().width;
     const float fh   = s->getContentSize().height;
     const float yoff = yOff(cfg, r.name);  // 0 unless this row is deliberately translated
-    s->setAnchorPoint(Vec2(0, 0));
     if (!(haveSpec && specNatural) && !centreCrop)
     {
         if (r.w > 0 && fw > 0)
@@ -805,7 +778,7 @@ Node* buildRow(Node* host,
         if (r.h > 0 && fh > 0)
             s->setScaleY(r.h / fh);
     }
-    // The row's `y` is the sprite's TOP edge (`Vec2::ANCHOR_TOP_LEFT`), so bottom-left uses the sprite's OWN drawn
+    // The row's `y` is the sprite's TOP edge (`Vec2::ANCHOR_TOP_LEFT`), so the box uses the sprite's OWN drawn
     // height: the row box when stretched, else natural (the back label, 52 px in a 32 px row).
     const float drawnW = fw * s->getScaleX();
     const float drawnH = fh * s->getScaleY();
@@ -818,7 +791,7 @@ Node* buildRow(Node* host,
         designLeft = posRow->x + (posRow->w - drawnW) * 0.5f;
         designTop  = posRow->y + yoff + (posRow->h - drawnH) * 0.5f;
     }
-    s->setPosition(Vec2(designLeft, cfg.designH - designTop - drawnH));
+    layout::placeNode(s, layout::LayoutFrame::root(cfg.designH), {designLeft, designTop}, {drawnW, drawnH}, Vec2(0, 0));
     if (e && e->flipY)
     {
         s->setFlippedY(true);
@@ -846,6 +819,7 @@ bool UiScene::init()
     // A listener fires ONLY if the engine's hit test passes: `EventDispatcher.cpp:1274`, `Node::onPointerHitTest`
     // (`Node.cpp:2313`) tests getContentSize(), so a 0x0 Node never matched; the design rect makes it hittable.
     setContentSize(ax::Director::getInstance()->getCanvasSize());
+    setCascadeOpacityEnabled(true);  // slot fades step this composite's opacity (UiSlotHost mapping)
 
     if (_cfg.csvs.empty())
         _cfg = earlyBirdConfig();  // the default subject (EarlyBirdBundleScene)
@@ -868,6 +842,7 @@ bool UiScene::init()
     // Parse each csv in order, applying its SECTION OFFSET as it goes (see cfg.sections). Rows keep csv
     // order, because that order is the paint order.
     std::vector<Row> primary;
+    std::map<std::string, std::size_t> primaryIdx;  // tag -> primary slot, for last-wins duplicate replace
     std::map<std::string, Row> pRows, fRows;
     std::map<std::string, ax::Vec2> authored;  // resolved authored top-left, per row name
     for (std::size_t i = 0; i < _cfg.csvs.size(); ++i)
@@ -901,9 +876,23 @@ bool UiScene::init()
             r.x += off.x;
             r.y += off.y;
             authored[r.name] = ax::Vec2(r.x, r.y);
-            pRows[r.name]    = r;
+            // The screen's global Y offset (`cfg.layoutYOffset`) lands on the row COPY only: `authored`
+            // keeps the raw anchored position, which is what a LATER csv's section anchor reads.
+            r.y += _cfg.layoutYOffset;
+            pRows[r.name] = r;
+            // Last-loaded wins: `LayoutCacheList::addObject` 0x1a39904 keys by customID via
+            // `__Dictionary::setObject` 0x1377fc0, so a later CSV's row replaces an earlier one.
             if (inPart)
-                primary.push_back(r);
+            {
+                const auto it = primaryIdx.find(r.name);
+                if (it != primaryIdx.end())
+                    primary[it->second] = r;
+                else
+                {
+                    primaryIdx[r.name] = primary.size();
+                    primary.push_back(r);
+                }
+            }
         }
     }
     for (auto& r : fallback)
@@ -1005,7 +994,8 @@ bool UiScene::init()
                    r.name.c_str(), r.y, r.y + dy, dy);
         // Record the rect whatever happens to the node: the battle formation rows (`unit_dot1..6`) do
         // not resolve as sprites (their frame is absent) yet still define where the party stands.
-        _rects[r.name] = Rect(r.x, axmolY(r, cfg.designH) - dy, r.w, r.h);
+        const layout::LayoutRect rr{r.x, r.y + dy, r.w, r.h};
+        _rects[r.name] = rr;
         // A TOUCH BOX carries no art: `header_touch_rank_area`/`_stamina_area` (`setTouchPoint` 0x2099320/0x209985c,
         // `checkTouchHeader` 0x1e86d60 BY TAG); the rule is no art + a name containing `touch`.
         const bool isPressEffect = r.name.size() >= 13 && r.name.compare(r.name.size() - 13, 13, "_touch_effect") == 0;
@@ -1014,7 +1004,7 @@ bool UiScene::init()
             _touchBoxes.insert(r.name);
         // A departed row's touch box follows its pixels, so a shifted control still hits where it looks.
         if (node || isTouchBox)
-            _hit.emplace_back(r.name, Rect(r.x, axmolY(r, cfg.designH) - dy, r.w, r.h));
+            _hit.emplace_back(r.name, rr);
         if (!node)
             return;
         _byName[r.name].push_back(node);
@@ -1103,9 +1093,10 @@ bool UiScene::init()
             ++st.fromFallback;
         if (isHidden(r->name))
             continue;
-        registerNode(
-            *r, noted(st, buildRow(this, *r, &e, fromFallback, st, pRows, _cfg), *r, fromFallback ? "fallback" : "xml"),
-            _cfg);
+        registerNode(*r,
+                     noted(st, buildRow(this, *r, &e, fromFallback, st, pRows, _rects, _cfg), *r,
+                           fromFallback ? "fallback" : "xml"),
+                     _cfg);
     }
 
     // 2) CSV-driven remainder: elements of the newer design the XML does not name.
@@ -1120,7 +1111,7 @@ bool UiScene::init()
             continue;
         if (isHidden(r.name))
             continue;
-        registerNode(r, noted(st, buildRow(this, r, nullptr, false, st, pRows, _cfg), r, "csv"), _cfg);
+        registerNode(r, noted(st, buildRow(this, r, nullptr, false, st, pRows, _rects, _cfg), r, "csv"), _cfg);
     }
 
     // 3) Repeated tile groups: clone the template detail rows onto each on-screen tile. The shipped
@@ -1175,8 +1166,8 @@ bool UiScene::init()
                         {
                             ClientText::applyTo(lbl, _cfg.fontPath, fsRaster, /*wordWrap=*/false);
                             lbl->setScale(ClientText::designScale());
-                            lbl->setAnchorPoint(Vec2(0, 0));
-                            lbl->setPosition(Vec2(r.x, axmolY(r, _cfg.designH)));
+                            layout::placeNodeAnchor(lbl, layout::LayoutFrame::root(_cfg.designH), {r.x, r.y + r.h},
+                                                    Vec2(0, 0));
                             addChild(lbl);
                             nodes.push_back(lbl);
                             _byName[tr].push_back(lbl);         // addressable with its template row
@@ -1200,8 +1191,8 @@ bool UiScene::init()
                         if (auto* bmp = BitmapNumber::create(BattleDamageDisplay::fontPath(6), tx->second))
                         {
                             bmp->setScale(bmpScale);
-                            bmp->setAnchorPoint(Vec2(1, 0));
-                            bmp->setPosition(Vec2(bmpX, axmolY(r, _cfg.designH)));
+                            layout::placeNodeAnchor(bmp, layout::LayoutFrame::root(_cfg.designH), {bmpX, r.y + r.h},
+                                                    Vec2(1, 0));
                             addChild(bmp);
                             nodes.push_back(bmp);
                             _byName[tr].push_back(bmp);         // addressable with its template row
@@ -1215,8 +1206,8 @@ bool UiScene::init()
                         {
                             ClientText::applyTo(lbl, _cfg.fontPath, 18.0f, /*wordWrap=*/false);
                             lbl->setScale(ClientText::designScale());
-                            lbl->setAnchorPoint(Vec2(1, 0));
-                            lbl->setPosition(Vec2(r.x + r.w, axmolY(r, _cfg.designH)));
+                            layout::placeNodeAnchor(lbl, layout::LayoutFrame::root(_cfg.designH),
+                                                    {r.x + r.w, r.y + r.h}, Vec2(1, 0));
                             addChild(lbl);
                             nodes.push_back(lbl);
                             _byName[tr].push_back(lbl);
@@ -1226,7 +1217,7 @@ bool UiScene::init()
                         }
                         continue;
                     }
-                    if (Node* n = noted(st, buildRow(this, r, nullptr, false, st, pRows, _cfg), r, "csv"))
+                    if (Node* n = noted(st, buildRow(this, r, nullptr, false, st, pRows, _rects, _cfg), r, "csv"))
                     {
                         nodes.push_back(n);
                         // REGISTER the clone under its template name so a group is addressable; the party panel is ONE
@@ -1255,8 +1246,8 @@ bool UiScene::init()
                     continue;
                 }
                 const float f = bar.fraction < 0.0f ? 0.0f : (bar.fraction > 1.0f ? 1.0f : bar.fraction);
-                spr->setAnchorPoint(Vec2(0, 0));
-                spr->setPosition(Vec2(g.x + bar.offsetX, axmolY(g, _cfg.designH) + bar.offsetY));
+                layout::placeNodeAnchor(spr, layout::LayoutFrame::root(_cfg.designH),
+                                        {g.x + bar.offsetX, g.y + g.h - bar.offsetY}, Vec2(0, 0));
                 spr->setScaleX(f);
                 addChild(spr);
                 nodes.push_back(spr);
@@ -1272,8 +1263,10 @@ bool UiScene::init()
             if (auto* mask = Sprite::createWithSpriteFrameName("battle_unit_off.png"))
             {
                 const Row& tile = mit->second;
-                mask->setAnchorPoint(Vec2(0, 0));
-                mask->setPosition(Vec2(tile.x, axmolY(tile, _cfg.designH)));
+                const ax::Vec2 msp =
+                    layout::toScenePoint({tile.x, tile.y + tile.h}, layout::LayoutFrame::root(_cfg.designH));
+                layout::placeNodeAnchor(mask, layout::LayoutFrame::root(_cfg.designH), {tile.x, tile.y + tile.h},
+                                        Vec2(0, 0));
                 mask->setOpacity(m.empty ? 255 : 180);  // empty: the art's own 191; acted: 191x180/255 = 53%
                 mask->setVisible(m.acted || m.empty);
                 addChild(mask);
@@ -1284,7 +1277,7 @@ bool UiScene::init()
                 printf(
                     "%s: panel %s dim overlay <- battle_unit_off.png at (%.0f,%.0f) opacity %d (%s) -> "
                     "%s%s\n",
-                    tag, m.panelRow.c_str(), tile.x, axmolY(tile, _cfg.designH), m.empty ? 255 : 180,
+                    tag, m.panelRow.c_str(), msp.x, msp.y, m.empty ? 255 : 180,
                     m.empty ? "the art's own 191" : "191x180/255 = 53%", (m.empty || m.acted) ? "ON" : "off",
                     m.empty ? " (empty slot)" : "");
             }
@@ -1426,13 +1419,15 @@ bool UiScene::init()
         // 0), so over-capture rests on `onPointerDown`'s bool; #3344 claiming, tap-only.
         auto* listener          = PointerEventListener::create();
         listener->onPointerDown = [this, tag](PointerEvent* e) -> bool {
-            // `getWorldPoint()`, not `getPoint()` (SCREEN, y-down): `handleTouchAt` takes DESIGN, y-up; then
-            // `convertToNodeSpace` for a nested canvas (`battleCanvas` (0,36), LOCAL hit rects).
+            if (!_inputEnabled)
+                return false;  // a stacked/covered screen's local listener must not claim or fire
+            // `getWorldPoint()`, not `getPoint()` (SCREEN, y-down): `convertToNodeSpace` for a nested canvas
+            // (`battleCanvas` (0,36)), then `fromScenePoint` to the layout point `handleTouchAt` takes.
             const Vec2 world = e->getWorldPoint();
             const Vec2 p     = convertToNodeSpace(world);
-            const bool took  = !handleTouchAt(p.x, p.y).empty();
-            // Report BOTH spaces and what it hit: `PROBE_TOUCH` feeds `handleTouchAt` local coordinates, so it hides a
-            // REAL click's space mismatch; `getPoint()` is SCREEN (PointerEvent.h:86).
+            const bool took  = !handleTouchAt(layout::fromScenePoint(p, frame())).empty();
+            // Report BOTH spaces and what it hit: `PROBE_TOUCH` feeds the LAYOUT walk directly, so a REAL click's
+            // space mismatch shows only here; `getPoint()` is SCREEN (PointerEvent.h:86).
             printf("%s_POINTER: down world=(%.0f,%.0f) local=(%.0f,%.0f) design=%gx%g -> %s\n", tag, world.x, world.y,
                    p.x, p.y, probeResW(), probeResH(), took ? "HIT" : "nothing");
             fflush(stdout);
@@ -1441,10 +1436,14 @@ bool UiScene::init()
         // The MOVE phase: a slide off a held control must restore it without firing; a swipe is this stream of points,
         // classified in `handlePointerMove`/`handlePointerUp` so `PROBE_SWIPE` shares it.
         listener->onPointerMove = [this](PointerEvent* e) {
+            if (!_inputEnabled)
+                return;
             const Vec2 p = convertToNodeSpace(e->getWorldPoint());
-            handlePointerMove(p.x, p.y);
+            handlePointerMove(layout::fromScenePoint(p, frame()));
         };
         listener->onPointerUp = [this, tag](PointerEvent* e) {
+            if (!_inputEnabled)
+                return;
             const Vec2 world       = e->getWorldPoint();
             const Vec2 p           = convertToNodeSpace(world);  // local space - see the note in onPointerDown
             const std::string held = !_pressedAction.empty()   ? _pressedAction
@@ -1453,13 +1452,16 @@ bool UiScene::init()
             printf("%s_POINTER: up   world=(%.0f,%.0f) local=(%.0f,%.0f) held='%s' travel=%.1f\n", tag, world.x,
                    world.y, p.x, p.y, held.c_str(), _downMaxTravel);
             fflush(stdout);
-            handlePointerUp(p.x, p.y);  // one end path for the listener and the probe alike
+            handlePointerUp(layout::fromScenePoint(p, frame()));  // one end path for the listener and the probe alike
         };
         listener->onPointerCancel = [this](PointerEvent*) {
+            if (!_inputEnabled)
+                return;
             // Slid off the control / the pointer left the window: restore the graphic but do NOT fire.
             cancelTouch();
         };
         _eventDispatcher->addEventListenerWithSceneGraphPriority(listener, this);
+        _pointerListener = listener;
         printf("%s: interactive ON -- ax::PointerEventListener bound (down/up/cancel); tap path\n", tag);
 #else
         // 2.x, RETAINED not dead-deleted: the 2.x checkout is gone, so this branch is unverified on both lines now;
@@ -1468,7 +1470,7 @@ bool UiScene::init()
         listener->setSwallowTouches(true);
         listener->onTouchBegan = [this](Touch* t, Event*) -> bool {
             const Vec2 p = t->getLocation();
-            return !handleTouchAt(p.x, p.y).empty();  // the walk itself lives in handleTouchAt
+            return !handleTouchAt(layout::fromScenePoint(p, frame())).empty();  // the walk lives in handleTouchAt
         };
         listener->onTouchEnded = [this](Touch*, Event*) {
             if (_pressedButton.empty())
@@ -1487,6 +1489,7 @@ bool UiScene::init()
             _pressedButton.clear();
         };
         _eventDispatcher->addEventListenerWithSceneGraphPriority(listener, this);
+        _pointerListener = listener;
 #endif
     }
 
@@ -1494,41 +1497,159 @@ bool UiScene::init()
     return true;
 }
 
-bool UiScene::layoutRect(const std::string& rowName, ax::Rect& out) const
+UiScene::~UiScene()
 {
-    auto it = _rects.find(rowName);
-    if (it == _rects.end())
-        return false;
-    out = it->second;
-    return true;
+    if (_inputSurface != nullptr && _inputSurfaceRegistered)
+    {
+        _inputSurface->unregisterVisualTarget(this);
+        _inputSurfaceRegistered = false;
+    }
 }
 
-void UiScene::addTouchTarget(const std::string& name, const ax::Rect& rect)
+void UiScene::onEnter()
+{
+    ax::Node::onEnter();
+    if (_inputSurface == nullptr && getParent() != nullptr)
+        if (auto* slot = dynamic_cast<UiSlotNode*>(getParent()); slot != nullptr && slot->host != nullptr)
+            if (UiInputSurface* surface = slot->host->inputSurface())
+                useInputSurface(surface, 0);
+    if (_inputSurface != nullptr && !_inputSurfaceRegistered && getParent() != nullptr)
+    {
+        _inputSurface->registerVisualTarget(this, this, _inputSurfacePriority);
+        _inputSurfaceRegistered = true;
+    }
+}
+
+void UiScene::onExit()
+{
+    if (_inputSurface != nullptr && _inputSurfaceRegistered)
+    {
+        _inputSurface->unregisterVisualTarget(this);
+        _inputSurfaceRegistered = false;
+    }
+    ax::Node::onExit();
+}
+
+void UiScene::useInputSurface(UiInputSurface* surface, int priority)
+{
+    if (_inputSurface == surface)
+    {
+        if (_inputSurfacePriority != priority)
+        {
+            if (_inputSurfaceRegistered && _inputSurface != nullptr)
+            {
+                _inputSurface->unregisterVisualTarget(this);
+                _inputSurfaceRegistered = false;
+            }
+            _inputSurfacePriority = priority;
+            if (_inputSurface != nullptr && getParent() != nullptr)
+            {
+                _inputSurface->registerVisualTarget(this, this, _inputSurfacePriority);
+                _inputSurfaceRegistered = true;
+            }
+        }
+        return;
+    }
+    if (_inputSurface != nullptr && _inputSurfaceRegistered)
+    {
+        _inputSurface->unregisterVisualTarget(this);
+        _inputSurfaceRegistered = false;
+    }
+    _inputSurface         = surface;
+    _inputSurfacePriority = priority;
+    if (_pointerListener != nullptr)
+    {
+        _eventDispatcher->removeEventListener(_pointerListener);
+        _pointerListener = nullptr;
+    }
+    if (_inputSurface != nullptr && getParent() != nullptr)
+    {
+        _inputSurface->registerVisualTarget(this, this, _inputSurfacePriority);
+        _inputSurfaceRegistered = true;
+        printf("%s: input moved to the shared surface (local listener removed, screen target registered)\n",
+               _cfg.tag.c_str());
+    }
+}
+
+bool UiScene::touchDown(const ax::Vec2& local)
+{
+    if (!_inputEnabled)
+        return false;
+    const std::string took = handleTouchAt(layout::fromScenePoint(local, frame()));
+    return !took.empty() || _ruleClaimed;
+}
+
+void UiScene::touchMove(const ax::Vec2& local)
+{
+    if (!_inputEnabled)
+        return;
+    handlePointerMove(layout::fromScenePoint(local, frame()));
+}
+
+void UiScene::touchUp(const ax::Vec2& local)
+{
+    if (!_inputEnabled)
+        return;
+    handlePointerUp(layout::fromScenePoint(local, frame()));
+}
+
+void UiScene::touchCancel()
+{
+    if (!_inputEnabled)
+        return;
+    cancelTouch();
+}
+
+std::optional<layout::LayoutPoint> UiScene::rowOrigin(const std::string& rowName) const
+{
+    const auto it = _rects.find(rowName);
+    return it == _rects.end() ? std::nullopt : std::optional<layout::LayoutPoint>{it->second.topLeft()};
+}
+
+std::optional<layout::LayoutSize> UiScene::rowExplicitSize(const std::string& rowName) const
+{
+    const auto it = _rects.find(rowName);
+    if (it == _rects.end() || it->second.w < 0.0f || it->second.h < 0.0f)
+        return std::nullopt;
+    return layout::LayoutSize{it->second.w, it->second.h};
+}
+
+std::optional<layout::LayoutRect> UiScene::resolveRowRect(const std::string& rowName, layout::LayoutSize drawn) const
+{
+    const auto it = _rects.find(rowName);
+    if (it == _rects.end())
+        return std::nullopt;
+    const layout::LayoutRect& r = it->second;
+    // A negative axis is the client's natural-size sentinel: `drawn` fills it per axis (UiPlacement::resolveSize).
+    const layout::LayoutSize s = layout::resolveSize({r.w, r.h}, drawn);
+    return layout::LayoutRect{r.x, r.y, s.w, s.h};
+}
+
+void UiScene::addTouchTarget(const std::string& name, layout::LayoutRect rect)
 {
     _hit.emplace_back(name, rect);
     _touchBoxes.insert(name);
 }
 
 ax::Node* UiScene::addAtlasButton(const std::string& name,
-                                  const ax::Rect& rect,
+                                  layout::LayoutRect rect,
                                   const std::string& normalFrame,
                                   const std::string& pressedFrame,
                                   const std::string& caption,
                                   float fontPx,
                                   const ax::Rect& caps)
 {
-    if (name.empty() || rect.size.width <= 0.0f || rect.size.height <= 0.0f)
+    if (name.empty() || rect.w <= 0.0f || rect.h <= 0.0f)
         return nullptr;
     auto* btn = ax::Node::create();
-    btn->setAnchorPoint({0.0f, 0.0f});
-    btn->setPosition({rect.origin.x, rect.origin.y});
-    btn->setContentSize(rect.size);
+    btn->setContentSize({rect.w, rect.h});
+    layout::placeNode(btn, frame(), rect.topLeft(), {rect.w, rect.h}, {0.0f, 0.0f});  // anchor bottom-left in rect
     const bool noCaps     = caps.size.width == 0.0f && caps.size.height == 0.0f;
     const ax::Rect insets = noCaps ? ax::Rect(1.0f, 1.0f, 1.0f, 1.0f) : caps;
     if (auto* bg = ui::Scale9Sprite::createWithSpriteFrameName(normalFrame, insets))
     {
         bg->setAnchorPoint({0.0f, 0.0f});
-        bg->setContentSize(rect.size);
+        bg->setContentSize({rect.w, rect.h});
         btn->addChild(bg);
     }
     else
@@ -1546,7 +1667,7 @@ ax::Node* UiScene::addAtlasButton(const std::string& name,
     if (auto* hl = ui::Scale9Sprite::createWithSpriteFrameName(pressedFrame, insets))
     {
         hl->setAnchorPoint({0.0f, 0.0f});
-        hl->setContentSize(rect.size);
+        hl->setContentSize({rect.w, rect.h});
         btn->addChild(hl, 1);
         setPressSprite(name, hl);  // hidden here; shown only while held
     }
@@ -1558,13 +1679,13 @@ ax::Node* UiScene::addAtlasButton(const std::string& name,
     if (ax::Label* l = ClientText::createLabel(caption, ClientText::drawnSize(fontPx), ax::Color32(255, 255, 255, 255)))
     {
         l->setAnchorPoint({0.5f, 0.5f});
-        l->setPosition({rect.size.width * 0.5f, rect.size.height * 0.5f});
+        l->setPosition({rect.w * 0.5f, rect.h * 0.5f});
         btn->addChild(l, 2);
     }
     addChild(btn);
     addTouchTarget(name, rect);
     std::printf("%s: atlas button '%s' %.0fx%.0f face=%s held=%s caption='%s'\n", _cfg.tag.c_str(), name.c_str(),
-                rect.size.width, rect.size.height, normalFrame.c_str(), pressedFrame.c_str(), caption.c_str());
+                rect.w, rect.h, normalFrame.c_str(), pressedFrame.c_str(), caption.c_str());
     return btn;
 }
 
@@ -1634,7 +1755,10 @@ bool UiScene::activate(const std::string& nodeName)
     return false;
 }
 
-ax::Label* UiScene::addTextRow(const std::string& rowName, const std::string& text, float x, float yTop, float fontSize)
+ax::Label* UiScene::addTextRow(const std::string& rowName,
+                               const std::string& text,
+                               layout::LayoutPoint topLeft,
+                               float fontSize)
 {
     const float raster = ClientText::rasterSize(fontSize);
     Label* l           = Label::createWithTTF(text, _cfg.fontPath, raster);
@@ -1642,9 +1766,8 @@ ax::Label* UiScene::addTextRow(const std::string& rowName, const std::string& te
         return nullptr;
     ClientText::applyTo(l, _cfg.fontPath, raster, /*wordWrap=*/false);
     l->setScale(ClientText::designScale());
-    l->setAnchorPoint(Vec2(0, 0));
-    // Same rule as a laid-out row (`axmolY`), with the label's own line height standing in for the row's box.
-    l->setPosition(Vec2(x, _cfg.designH - yTop - fontSize));
+    // Same rule as a laid-out row, with the label's own line height standing in for the row's box.
+    layout::placeNodeAnchor(l, frame(), {topLeft.x, topLeft.y + fontSize}, Vec2(0, 0));
     addChild(l);
     _byName[rowName].push_back(l);  // so a later `setRowText` reaches it, like any laid-out row
     return l;
@@ -1692,7 +1815,7 @@ bool UiScene::setRowFill(const std::string& rowName, float fraction)
         if (auto* s9 = dynamic_cast<ui::Scale9Sprite*>(n))
         {
             // A nine-slice gauge is re-SIZED, not re-scaled: scaling would squash the preserved end caps.
-            s9->setContentSize(Size(r->second.size.width * frac, r->second.size.height));
+            s9->setContentSize(Size(r->second.w * frac, r->second.h));
             any = true;
         }
         else if (auto* s = dynamic_cast<Sprite*>(n))
@@ -1700,7 +1823,7 @@ bool UiScene::setRowFill(const std::string& rowName, float fraction)
             const float fw = s->getContentSize().width;  // the same base the build-time scale used
             if (fw > 0)
             {
-                s->setScaleX((r->second.size.width * frac) / fw);
+                s->setScaleX((r->second.w * frac) / fw);
                 any = true;
             }
         }
@@ -1754,6 +1877,7 @@ bool UiScene::setRowFrame(const std::string& rowName, const std::string& frame)
     }
     bool any = false;
     std::string note;  // appended to the one report line (re-centred / no sprite)
+    const layout::LayoutFrame f = layout::LayoutFrame::root(_cfg.designH);  // `frame` is the frame NAME here
     for (auto* n : it->second)
         if (auto* s = dynamic_cast<Sprite*>(n))
         {
@@ -1766,9 +1890,10 @@ bool UiScene::setRowFrame(const std::string& rowName, const std::string& frame)
                 const auto r = _rects.find(rowName);
                 if (r != _rects.end())
                 {
-                    const Size drawn = s->getContentSize();
-                    s->setContentSize(Size(r->second.size.width, r->second.size.height));
-                    s->setPosition(Vec2(r->second.origin.x, r->second.origin.y + r->second.size.height - drawn.height));
+                    const layout::LayoutRect& lr = r->second;
+                    const float drawnH           = s->getContentSize().height;  // natural, before the resize
+                    s->setContentSize(Size(lr.w, lr.h));
+                    layout::placeNodeAnchor(s, f, {lr.x, lr.y + drawnH}, s->getAnchorPoint());
                 }
             }
             else
@@ -1778,15 +1903,17 @@ bool UiScene::setRowFrame(const std::string& rowName, const std::string& frame)
                 const auto r = _rects.find(rowName);
                 if (r != _rects.end())
                 {
+                    const layout::LayoutRect& lr = r->second;
                     const Size drawn(s->getContentSize().width * s->getScaleX(),
                                      s->getContentSize().height * s->getScaleY());
-                    if (drawn.width != r->second.size.width || drawn.height != r->second.size.height)
+                    if (drawn.width != lr.w || drawn.height != lr.h)
                     {
-                        const float nx = r->second.origin.x + (r->second.size.width - drawn.width) * 0.5f;
-                        const float ny = r->second.origin.y + (r->second.size.height - drawn.height) * 0.5f;
-                        s->setPosition(Vec2(nx, ny));
-                        note = " (re-centred on the row box to " + std::to_string((int)std::lround(nx)) + "," +
-                               std::to_string((int)std::lround(ny)) + ")";
+                        const layout::LayoutPoint lp{lr.x + (lr.w - drawn.width) * 0.5f,
+                                                     lr.y + lr.h - (lr.h - drawn.height) * 0.5f};
+                        const ax::Vec2 scene = layout::toScenePoint(lp, f);
+                        layout::placeNodeAnchor(s, f, lp, s->getAnchorPoint());
+                        note = " (re-centred on the row box to " + std::to_string((int)std::lround(scene.x)) + "," +
+                               std::to_string((int)std::lround(scene.y)) + ")";
                     }
                 }
             }
@@ -2062,23 +2189,6 @@ void UiScene::moveRows(const std::vector<std::string>& names, float dx, float se
     fflush(stdout);
 }
 
-void UiScene::setRowsPosition(const std::vector<std::string>& names, float x, float y)
-{
-    for (const auto& n : names)
-    {
-        auto it = _byName.find(n);
-        if (it == _byName.end())
-            continue;
-        for (auto* node : it->second)
-        {
-            if (node == nullptr)
-                continue;
-            node->stopAllActions();
-            node->setPosition(x, y);
-        }
-    }
-}
-
 void UiScene::setRowVisible(const std::string& rowName, bool visible)
 {
     const auto it = _byName.find(rowName);
@@ -2120,12 +2230,16 @@ void UiScene::applyRowVisibility(const std::string& rowName)
     for (auto* n : it->second)
         if (n)
             n->setVisible(visible);
-    // A label's SHADOW copy (`hasShadow`) is a SIBLING `<row>#shadow`, never through `registerNode`, so toggle it too
-    // -- the only shadow row today is `label_user_account`, and no toggled row has one.
+    // A label's SHADOW copy (`hasShadow`) and button GLOW (`textGlowRows`) are SIBLINGS `<row>#shadow` /
+    // `<row>#glow`, never through `registerNode`, so toggle both with the row.
     for (auto* n : it->second)
         if (n && n->getParent())
+        {
             if (Node* sh = n->getParent()->getChildByName(rowName + "#shadow"))
                 sh->setVisible(visible);
+            if (Node* gl = n->getParent()->getChildByName(rowName + "#glow"))
+                gl->setVisible(visible);
+        }
     // A hidden control must stop taking touches, or a gate leaves it clickable -- a FLAG, not an edit to `_hit`: an
     // `onActivate` handler hides rows inside the walk's iteration, and erasing invalidates it.
     if (visible)
@@ -2233,13 +2347,13 @@ void UiScene::cancelTouch()
 
 // The MOVE phase: a held control the pointer LEFT is cancelled (graphic restored, nothing fired -- the
 // slide-off, half a swipe: `InterfaceLayer` 0x1f16828, `onTouchesMoved` 0x1f17688), and travel accrues for UP.
-void UiScene::handlePointerMove(float designX, float designY)
+void UiScene::handlePointerMove(layout::LayoutPoint p)
 {
     if (!_downActive)
         return;  // a move with no press of ours (another screen's touch, or this press already cancelled)
+    const ax::Vec2 scene = layout::toScenePoint(p, frame());
     if (_cfg.onPointer)
-        (void)_cfg.onPointer(PointerPhase::Move, designX, designY);
-    const Vec2 p       = Vec2(designX, designY);
+        (void)_cfg.onPointer(PointerPhase::Move, scene.x, scene.y);
     const float dx     = p.x - _downPoint.x;
     const float dy     = p.y - _downPoint.y;
     const float travel = std::sqrt(dx * dx + dy * dy);
@@ -2247,7 +2361,7 @@ void UiScene::handlePointerMove(float designX, float designY)
     _downMaxTravel     = std::max(_downMaxTravel, travel);
     if (grew)
     {
-        printf("%s_POINTER: move local=(%.0f,%.0f) travel=%.1f\n", _cfg.tag.c_str(), p.x, p.y, _downMaxTravel);
+        printf("%s_POINTER: move local=(%.0f,%.0f) travel=%.1f\n", _cfg.tag.c_str(), scene.x, scene.y, _downMaxTravel);
         fflush(stdout);
     }
     if (!_pressedButton.empty() || !_pressedAction.empty())
@@ -2266,7 +2380,7 @@ void UiScene::handlePointerMove(float designX, float designY)
             cancelTouch();
             return;
         }
-        if (!_heldRect.containsPoint(p))
+        if (!_heldRect.contains(p))
         {
             printf("%s: %s slid off -> cancelled (no trigger)\n", _cfg.tag.c_str(), held.c_str());
             fflush(stdout);
@@ -2277,14 +2391,14 @@ void UiScene::handlePointerMove(float designX, float designY)
 
 // The end of a press -- ONE home for the decision the listener and `PROBE_SWIPE` both need: fire the held control (a
 // tap) or leave it cancelled; `_downMaxTravel` and the elapsed ms are carried for those thresholds.
-void UiScene::handlePointerUp(float designX, float designY, float elapsedMs)
+void UiScene::handlePointerUp(layout::LayoutPoint p, float elapsedMs)
 {
     if (!_downActive)
         return;  // an up with no down of ours: the press was cancelled, or the down was not a hit
+    const ax::Vec2 scene = layout::toScenePoint(p, frame());
     if (_cfg.onPointer)
-        (void)_cfg.onPointer(PointerPhase::Up, designX, designY);
+        (void)_cfg.onPointer(PointerPhase::Up, scene.x, scene.y);
     _downActive        = false;
-    const Vec2 p       = Vec2(designX, designY);
     const float dx     = p.x - _downPoint.x;
     const float dy     = p.y - _downPoint.y;
     _downMaxTravel     = std::max(_downMaxTravel, std::sqrt(dx * dx + dy * dy));
@@ -2292,7 +2406,7 @@ void UiScene::handlePointerUp(float designX, float designY, float elapsedMs)
     (void)heldMs;  // the gesture classifier's input; consumed once the client's thresholds are in
     // The client re-tests the box at UP (`buttonTouchEnded` 0x1e87c80) and splits tap from drag at >10.0 design px of
     // travel from the DOWN point (`InterfaceLayer::onTouchesMoved`, `fmov s9, #10.0`). Outside, or dragged: no trigger.
-    const bool inside = _heldRect.size.width > 0.0f && _heldRect.size.height > 0.0f && _heldRect.containsPoint(p);
+    const bool inside = _heldRect.w > 0.0f && _heldRect.h > 0.0f && _heldRect.contains(p);
     if (!inside || _downMaxTravel > 10.0f)
     {
         printf("%s_POINTER: up OUTSIDE/DRAGGED (inside=%d travel=%.1f) -> cancel, no trigger\n", _cfg.tag.c_str(),
@@ -2312,26 +2426,26 @@ bool UiScene::activatable(const std::string& nodeName) const
            nodeName == "button_eb1" || nodeName == "btn_close" || _touchBoxes.count(nodeName) != 0;
 }
 
-// The touch walk (DESIGN space, shared by the listener and `PROBE_TOUCH`) runs in reverse; a rect is NOT a control --
+// The touch walk (LAYOUT space, shared by the listener and `PROBE_TOUCH`) runs in reverse; a rect is NOT a control --
 // `Label_info` (355,912,100,32) sits inside `btn_info` (345,896,120,64) -- so only a CONSUMER swallows.
-std::string UiScene::handleTouchAt(float designX, float designY)
+std::string UiScene::handleTouchAt(layout::LayoutPoint p)
 {
     if (!_inputEnabled)
         return std::string();  // a screen above this one owns the input
     // The DOWN bookkeeping the gesture layer reads, recorded for EVERY press, hit or not: a swipe starting on the empty
     // field or a panel is still a swipe (`InterfaceLayer` is scene-wide, not per-control).
     _downActive    = true;
-    _downPoint     = Vec2(designX, designY);
+    _downPoint     = p;
     _downMaxTravel = 0.0f;
     _downTimeMs    = nowMs();
-    _heldRect      = Rect(0.0f, 0.0f, 0.0f, 0.0f);
+    _heldRect      = layout::LayoutRect{};
     // The raw stream, before the walk: a screen rule (the battle's unit flick) must see the down even when a control
     // consumes it -- an unclaimed down never gets its up, and a unit sprite is not a row.
-    _ruleClaimed = _cfg.onPointer ? _cfg.onPointer(PointerPhase::Down, designX, designY) : false;
-    const Vec2 p(designX, designY);
+    const ax::Vec2 scene = layout::toScenePoint(p, frame());  // world-rule bridge: back to y-up here
+    _ruleClaimed         = _cfg.onPointer ? _cfg.onPointer(PointerPhase::Down, scene.x, scene.y) : false;
     for (auto it = _hit.rbegin(); it != _hit.rend(); ++it)
     {
-        if (!it->second.containsPoint(p))
+        if (!it->second.contains(p))
             continue;
         // A deferred row does not exist yet in the client's graph, so it must not take a touch either.
         if (_deferredPending.count(it->first))
@@ -2390,6 +2504,11 @@ UiScene* UiScene::create()
     }
     delete p;
     return nullptr;
+}
+
+UiLayoutConfig UiScene::defaultConfig()
+{
+    return earlyBirdConfig();
 }
 
 UiScene* UiScene::create(const UiLayoutConfig& config)

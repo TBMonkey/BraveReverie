@@ -1,6 +1,7 @@
 #include "results/BattleResultPage.h"
 
 #include "core/Log.h"
+#include "fx/UiEffectLayer.h"
 #include "QuestResultAnimationData.h"
 #include "Ss5Motion.h"
 #include "Ss5Runtime.h"
@@ -17,8 +18,10 @@
 #include "UnitDisplay.h"
 #include "UnitView.h"
 #include "SharedChrome.h"
+#include "core/UiChrome.h"
 #include "UiCommons.h"
 #include "UiScene.h"
+#include "core/UiPlacement.h"  // layout:: value types (the loot list's layout-space Spec)
 #include "axmol/ui/Scale9Sprite.h"
 #include "res/ResourceProvider.h"
 
@@ -57,14 +60,24 @@ void swapWithFade(ax::Node* owner, std::function<void()> swap, float seconds)
 
 namespace
 {
-ax::Sprite* createPlate(UiSlotHost& host, const char* frame, float x, float yTop);
+ax::Sprite* createPlate(UiSlotHost& host, const char* frame, layout::LayoutPoint topLeft);
+// Result page bands: 0 ground, 1 page, 101/102 sub-header, 103 gradation (104/106 are chrome singleton slots).
+void clearPageSlots(UiSlotHost& host)
+{
+    host.clearSlot(0);
+    host.clearSlot(1);
+    host.clearSlot(UiSlotHost::kSubHeaderSlot);
+    host.clearSlot(UiSlotHost::kSubHeaderSlot + 1);
+    host.clearSlot(103);
+}
 // `ResultBaseScene::initSubHeader` 0x243e968 + `setLayoutDamageBtn` 0x24404a8, defined below the page builders.
-void buildResultChrome(UiSlotHost& host, ax::Node* page, const char* tag, float bannerY, float subOffset);
+void buildResultChrome(UiSlotHost& host, UiScene* page, const char* tag, float bannerY, float subOffset);
 // The base result layout's three `*_btn_offset` rows, as their own scene (the objective page has no footer rows).
 UiScene* makeResultFooterRows();
 // The client's nine-slice (`GraphicUtils::drawSpriteRect`): defined below, used by `Page::build` for the page frame.
 void nineSlice(ax::Node* parent,
-               const ax::Rect& r,
+               layout::LayoutFrame frame,
+               const layout::LayoutRect& r,
                const std::string& dir,
                const char* base,
                const char* lt,
@@ -102,6 +115,8 @@ Page::Page(const Model& model, const Form& form, PageKind kind) : _model(model),
 
 Page::~Page()
 {
+    delete _topLight;
+    _topLight = nullptr;
     for (UnitCard* card : _cards)
         delete card;
     _cards.clear();
@@ -134,34 +149,77 @@ void Page::resolveStem(std::vector<std::string>& out, const char* stem, const ch
 
 void Page::build(UiSlotHost& host)
 {
+    clearPageSlots(host);  // replace the previous result page's bands; unrelated/persistent slots survive
     if (_kind == PageKind::Summary)
-    {
         buildSummary(host);
-        return;
-    }
-    if (_kind == PageKind::UnitExp)
-    {
+    else if (_kind == PageKind::UnitExp)
         buildUnitExp(host);
-        return;
-    }
-    if (_kind == PageKind::Challenge)
-    {
+    else if (_kind == PageKind::Challenge)
         buildChallenge(host);
+    else
+    {
+        std::printf("RESULT: page '%s' is declared by form %s but not built yet\n", pageName(_kind), _form.key);
         return;
     }
-    std::printf("RESULT: page '%s' is declared by form %s but not built yet\n", pageName(_kind), _form.key);
+    buildGradation(host);
+}
+
+void Page::teardown(UiSlotHost& host)
+{
+    if (_page != nullptr)
+    {
+        _page->unschedule("cardmachine");
+        _page->unschedule("challengemachine");
+        _page->removeFromParent();
+        _page = nullptr;
+    }
+    delete _topLight;
+    _topLight = nullptr;
+    for (UnitCard* card : _cards)
+        delete card;
+    _cards.clear();
+    for (auto* player : _challengeFx)
+        if (player != nullptr)
+            player->removeFromParent();
+    _challengeFx.clear();
+    _compClips.clear();
+    _plateScene = nullptr;
+    _lvupParent = nullptr;
+    _nextBtn    = nullptr;
+    clearPageSlots(host);
+}
+
+void Page::setInputEnabled(bool on)
+{
+    if (_page != nullptr)
+        _page->setInputEnabled(on);
+}
+
+// `ResultBaseScene::initialize` 0x243e844 -> setGradation(103) 0x2440230: addAnime("UI_bg_home_filter.bmb", layer 103,
+// x = screenW/2, y = 270.0 [UI y-down -> effect H - 270], z = 1). Field scale 1136/min(W,H) (BT-028).
+void Page::buildGradation(UiSlotHost& host)
+{
+    if (_topLight != nullptr)
+        return;
+    const float W         = probeResW();
+    const float H         = probeResH();
+    const float scale     = 1136.0f / std::min(W, H);
+    const std::string log = "fx/uieffect/UI_bg_home_filter.efkefc";
+    _topLight             = fx::UiEffectLayer::create(log, host.slot(103), {W * 0.5f, H - 270.0f}, scale, {W, H});
+    if (_topLight == nullptr)
+        std::printf("RESULT: top light could not be created (%s)\n", log.c_str());
 }
 
 // The objective report-out (`MissionResultChallengeScene`): the page frame, the subtitle, one 128 px row per
 // objective, the achieved state from the reply, and the Next that ends the sequence.
 void Page::buildChallenge(UiSlotHost& host)
 {
-    host.clearAll();
     const ax::Vec2 win = {probeResW(), probeResH()};
     if (!drawCommonGround(host, win))
-        host.slot(0)->addChild(ax::LayerColor::create(ax::Color32(18, 22, 38, 255), win.x, win.y));
-    if (UiScene* footer = makeSharedFooter("RESULT_CHALLENGE_FOOTER"))
-        host.slot(106)->addChild(footer);
+        host.slot(1)->addChild(ax::LayerColor::create(ax::Color32(18, 22, 38, 255), win.x, win.y));
+    host.chrome().slideOutHeader();
+    host.chrome().ensureFooter();
+    host.chrome().slideInFooter();
 
     const PageSpec* spec = nullptr;
     for (const PageSpec& page : _form.pages)
@@ -318,7 +376,7 @@ void Page::buildChallenge(UiSlotHost& host)
         if (row == nullptr)
             continue;
         const float rowY = c.seq == 0 ? 250.0f : 430.0f + 152.0f * static_cast<float>(achieved++);
-        row->setPosition({0.0f, -rowY});
+        layout::placeNodeAnchor(row, _page->frame(), {0.0f, rowY}, {0.0f, 1.0f});
         row->setName("challenge_row_" + std::to_string(i));
         _page->addChild(row, 2);
         row->setRowFrame("mission_result_challenge_frame", "quest_missionplate.png");
@@ -341,34 +399,34 @@ void Page::buildChallenge(UiSlotHost& host)
         row->setRowVisible("mission_result_challenge_provisional_announce", false);
         // The rarity frame: `getItemFrameImageName` 0x19d6bf4 returns `item_frame_6.png` outside ranks 0x14..0x17,
         // the default for our `kind:id:count` row (no MST rank). On the icon's 72x72 rect, behind the icon.
-        if (ax::Rect ir; row->layoutRect("mission_result_challenge_item_icon", ir))
+        if (const auto ir = row->resolveRowRect("mission_result_challenge_item_icon", {72.0f, 72.0f}))
+        {
             if (auto* frame = ax::Sprite::createWithSpriteFrameName("item_frame_6.png"))
             {
-                frame->setAnchorPoint({0.0f, 0.0f});
-                frame->setPosition({ir.origin.x, ir.origin.y});
+                layout::placeNode(frame, row->frame(), ir->topLeft(), {ir->w, ir->h}, {0.0f, 0.0f});
                 const ax::Size n = frame->getContentSize();
                 if (n.width > 0 && n.height > 0)
-                    frame->setScale(ir.size.width / n.width, ir.size.height / n.height);
+                    frame->setScale(ir->w / n.width, ir->h / n.height);
                 row->addChild(frame, 4);
-                std::printf("RESULT: reward frame 'item_frame_6.png' %.0fx%.0f at (%.0f,%.0f)\n", ir.size.width,
-                            ir.size.height, ir.origin.x, ir.origin.y);
+                std::printf("RESULT: reward frame 'item_frame_6.png' %.0fx%.0f at (%.0f,%.0f)\n", ir->w, ir->h, ir->x,
+                            ir->y);
             }
             else if (logx::once("item_frame_6.png"))
                 logx::emit(logx::Cat::Content, logx::Level::Error, "content.missing",
                            "RESULT: reward frame 'item_frame_6.png' MISSING from the frame cache",
                            {{"logical", "item_frame_6.png"}, {"kind", "sprite_frame"}});
+        }
         // The lapis icon is a plain file (the challenge rows' own reward art); other kinds draw no icon this pass.
         if (kind == 50)
             if (auto* icon = ax::Sprite::create(
                     res::path("cpk_extract/common_lang/resources/Ver172_resources_common_tutorial/image/icon/"
                               "icon_lapis.png")))
-                if (ax::Rect ir; row->layoutRect("mission_result_challenge_item_icon", ir))
+                if (const auto ir = row->resolveRowRect("mission_result_challenge_item_icon", {72.0f, 72.0f}))
                 {
-                    icon->setAnchorPoint({0.0f, 0.0f});
-                    icon->setPosition({ir.origin.x, ir.origin.y});
+                    layout::placeNode(icon, row->frame(), ir->topLeft(), {ir->w, ir->h}, {0.0f, 0.0f});
                     const ax::Size n = icon->getContentSize();
                     if (n.width > 0 && n.height > 0)
-                        icon->setScale(ir.size.width / n.width, ir.size.height / n.height);
+                        icon->setScale(ir->w / n.width, ir->h / n.height);
                     row->addChild(icon, 5);
                 }
         row->setRowVisible("mission_result_challenge_item_icon", false);
@@ -391,13 +449,14 @@ bool Page::challengeStarAnchor(int index, ax::Vec2& out) const
         return false;
     auto* row   = _page->getChildByName("challenge_row_" + std::to_string(index));
     auto* scene = dynamic_cast<UiScene*>(row);
-    ax::Rect star;
-    if (scene == nullptr || !scene->layoutRect("mission_result_challenge_star_on", star))
+    const auto star =
+        scene != nullptr ? scene->resolveRowRect("mission_result_challenge_star_on", {0.0f, 0.0f}) : std::nullopt;
+    if (!star.has_value())
         return false;
     // `ResultChallengeScene::setLayoutAchievedEffect` 0x2445ff0 puts the star player at `star_on.getX(), getY()` --
     // the rect's TOP-LEFT, not its centre: the pack's root part is (+48,-48), which lands the cell centre on the rect.
-    const ax::Vec2 topLeft(star.origin.x, star.origin.y + star.size.height);
-    out = _lvupParent->convertToNodeSpace(row->convertToWorldSpace(topLeft));
+    const ax::Vec2 topLeft = layout::toScenePoint(star->topLeft(), scene->frame());
+    out                    = _lvupParent->convertToNodeSpace(row->convertToWorldSpace(topLeft));
     return true;
 }
 
@@ -506,11 +565,8 @@ void Page::challengeUpdate()
 // CARD body is `layout_mission_result_unit_exp.csv` -- not built yet, and the log says so rather than looking done.
 void Page::buildUnitExp(UiSlotHost& host)
 {
-    // A page OWNS the slots while mounted: the previous scene's chrome is still in the slot nodes of a reused host, and
-    // the emulator shows this scene WITHOUT the rank/NRG strip -- it drops with the scene it belonged to.
-    host.clearAll();
-    // FIRST-WINS cache: register the REAL TYPE plate before anything else, or `unit_full.plist`'s transcription
-    // (uppercase `TYPE`, no backdrop) takes the name for the run. `unit_ext2` has the client's `Type` pill.
+    // Page::build cleared the result bands; this page drops the rank/NRG strip with the previous scene.
+    // FIRST-WINS cache: register the REAL TYPE plate before `unit_full.plist`'s transcription takes the name.
     if (const std::string ueDir = res::dir("cpk_extract/en/resources/Ver162_resources_tutorial/image/ui/unit");
         !ueDir.empty())
         if (const std::string plist = res::file(ueDir, "unit_ext2.plist"), png = res::file(ueDir, "unit_ext2.png");
@@ -518,11 +574,12 @@ void Page::buildUnitExp(UiSlotHost& host)
             ax::SpriteFrameCache::getInstance()->addSpriteFramesWithFile(plist, png);
     const ax::Vec2 win = {probeResW(), probeResH()};
     if (!drawCommonGround(host, win))
-        host.slot(0)->addChild(ax::LayerColor::create(ax::Color32(18, 22, 38, 255), win.x, win.y));
+        host.slot(1)->addChild(ax::LayerColor::create(ax::Color32(18, 22, 38, 255), win.x, win.y));
     // NO top bar on this page: the emulator shows the RESULT sub-header at the very top with the damage
     // button, and none of the rank/NRG/gold/lapis strip. The footer chrome stays (shared chrome band).
-    if (UiScene* footer = makeSharedFooter("RESULT_UNITEXP_FOOTER"))
-        host.slot(106)->addChild(footer);
+    host.chrome().slideOutHeader();
+    host.chrome().ensureFooter();
+    host.chrome().slideInFooter();
 
     const PageSpec* spec = nullptr;
     for (const PageSpec& page : _form.pages)
@@ -605,7 +662,7 @@ void Page::buildUnitExp(UiSlotHost& host)
 
     // `setLayout` 0x2454000: `result_subtitle_long.png` at `..._sub_title_bg`, the `result_txt_unitexp.png` WORDMARK at
     // `..._label`, a bitmap number at `..._num`, rows shifted by `..._sub_title_offset` (0,94); no arrow row is used.
-    if (ax::Rect subOff; _page->layoutRect("mission_result_unit_exp_sub_title_offset", subOff))
+    if (const auto subOff = _page->resolveRowRect("mission_result_unit_exp_sub_title_offset", {0.0f, 0.0f}))
     {
         UiLayoutConfig scfg = cfg;
         scfg.tag            = "RESULT_UNITEXP_SUBTITLE";
@@ -613,13 +670,13 @@ void Page::buildUnitExp(UiSlotHost& host)
         // logical path falls back to a literal one the app (CWD=build/bin) cannot open -- zero rows, silent plate loss.
         scfg.csvs    = {res::path(std::string("cpk_extract/common_lang/resources/") + spec->tier +
                                   "/layout/mission/layout_mission_result_unit_exp_sub_title.csv")};
-        scfg.designH = subOff.size.height;
+        scfg.designH = subOff->h;
         // `MissionResultGetUnitExpScene::setLayout` 0x237aa88 builds the plate with font 6 (`font/unit_num18`).
         scfg.numberRows = {{"mission_result_unit_exp_num", 6}};
         scfg.hidden     = {"mission_result_arrow_l", "mission_result_arrow_r"};
         if (UiScene* sub = UiScene::create(scfg))
         {
-            sub->setPosition({0.0f, subOff.origin.y});
+            layout::placeNodeAnchor(sub, _page->frame(), {0.0f, subOff->y}, {0.0f, 1.0f});
             int total = 0;
             for (const UnitGain& g : _model.unitGains())
                 total += g.exp;
@@ -636,19 +693,15 @@ void Page::buildUnitExp(UiSlotHost& host)
     for (const char* r : {"mission_result_unit_exp_title_offset", "mission_result_unit_exp_sub_title_offset",
                           "mission_result_unit_exp_unit_list_offset", "mission_result_unit_exp_clip_area"})
     {
-        ax::Rect rr;
-        if (_page->layoutRect(r, rr))
-            std::printf("RESULT-RECT: %-42s x=%.0f y=%.0f w=%.0f h=%.0f\n", r, rr.origin.x, rr.origin.y, rr.size.width,
-                        rr.size.height);
+        if (const auto rr = _page->resolveRowRect(r, {0.0f, 0.0f}))
+            std::printf("RESULT-RECT: %-42s x=%.0f y=%.0f w=%.0f h=%.0f\n", r, rr->x, rr->y, rr->w, rr->h);
     }
-    ax::Rect band;
-    if (_page->layoutRect("mission_result_unit_exp_unit_list_offset", band))
+    if (const auto band = _page->resolveRowRect("mission_result_unit_exp_unit_list_offset", {0.0f, 0.0f}))
     {
         // The client's own pitch: `UnitDetailObj::H_SPANE` @0x3980584 = 163.0f, `y = row.y + H_SPANE * slot`
         // (0x26b9c98).
-        const float pitch   = 163.0f;
-        const float cardH   = 180.0f;  // the card row's own box (`..._bg`, 640x180)
-        const float bandTop = band.origin.y + band.size.height;
+        const float pitch = 163.0f;
+        const float cardH = 180.0f;  // the card row's own box (`..._bg`, 640x180)
         // The card is a template, not a screen: its rows run 0..180, so `designH` is the card's height.
         UiLayoutConfig cardCfg = cfg;
         cardCfg.tag            = "RESULT_UNITEXP_CARD";
@@ -694,18 +747,19 @@ void Page::buildUnitExp(UiSlotHost& host)
                         "(%lld) instead\n",
                         i, gain->instanceId, i, _model.partyInstances()[i]);
             }
-            const float bottom = bandTop - cardH - pitch * static_cast<float>(i);
-            UiScene* card      = cardCfg.csvs.empty() ? nullptr : UiScene::create(cardCfg);
+            UiScene* card = cardCfg.csvs.empty() ? nullptr : UiScene::create(cardCfg);
             if (card != nullptr)
             {
-                card->setPosition({band.origin.x, bottom});
+                layout::placeNodeAnchor(card, _page->frame(), {band->x, band->y + pitch * static_cast<float>(i)},
+                                        {0.0f, 1.0f});
                 _page->addChild(card, 2);
             }
             auto* unitCard = new UnitCard(card, v, gain, static_cast<int>(i), _lvupParent);
             unitCard->build();
             _cards.push_back(unitCard);
-            std::printf("RESULT: unit-EXP card %zu at design y=%.0f..%.0f (pitch %.0f%s)\n", i, probeResH() - bottom,
-                        probeResH() - bottom + cardH, pitch, card == nullptr ? ", CARD NOT BUILT" : "");
+            std::printf("RESULT: unit-EXP card %zu at design y=%.0f..%.0f (pitch %.0f%s)\n", i,
+                        band->y + pitch * static_cast<float>(i), band->y + pitch * static_cast<float>(i) + cardH, pitch,
+                        card == nullptr ? ", CARD NOT BUILT" : "");
             ++drawn;
         }
         std::printf("RESULT: unit-EXP cards drawn=%zu of %zu slot(s), pitch %.0f (the client's H_SPANE)\n", drawn,
@@ -724,8 +778,13 @@ void Page::buildUnitExp(UiSlotHost& host)
     // The box is the LAST hit entry (the reverse walk reaches it first); the damage button is a separate node.
     if (_page != nullptr)
     {
-        _page->addTouchTarget("unit_exp_anywhere", {0.0f, 0.0f, win.x, win.y});
+        _page->addTouchTarget("unit_exp_anywhere", layout::LayoutRect{0.0f, 0.0f, win.x, win.y});
         _page->setOnActivate([this](const std::string& name) {
+            if (name == "damage_btn")
+            {
+                std::printf("RESULT: damage_btn tapped - damage-details popup not built (STAND-IN)\n");
+                return;
+            }
             if (name != "unit_exp_anywhere")
                 return;
             if (_pageState < 2)
@@ -836,11 +895,11 @@ void Page::buildSummary(UiSlotHost& host)
     // unconditionally): ground, the rank/NRG/gold/lapis bar, the footer bar, and the sub-header at slot 101.
     const ax::Vec2 win = {probeResW(), probeResH()};
     if (!drawCommonGround(host, win))
-        host.slot(0)->addChild(ax::LayerColor::create(ax::Color32(18, 22, 38, 255), win.x, win.y));
-    if (UiScene* bar = makeSharedTopBar("RESULT_SUMMARY_HEADER"))
-        host.slot(104)->addChild(bar);
-    if (UiScene* footer = makeSharedFooter("RESULT_SUMMARY_FOOTER"))
-        host.slot(106)->addChild(footer);
+        host.slot(1)->addChild(ax::LayerColor::create(ax::Color32(18, 22, 38, 255), win.x, win.y));
+    host.chrome().ensureHeader();
+    host.chrome().slideInHeader();
+    host.chrome().ensureFooter();
+    host.chrome().slideInFooter();
     const PageSpec* spec = nullptr;
     for (const PageSpec& page : _form.pages)
     {
@@ -908,17 +967,17 @@ void Page::buildSummary(UiSlotHost& host)
     }
     // Page frame: `initialize` 0x244baa4 draws `result_summary_bg` as the `result_bg_*` NINE-SLICE (base, four
     // corners, four edges). Stretching the base alone was a flat wash with no border.
-    if (ax::Rect bg; _page->layoutRect("result_summary_bg", bg))
+    if (const auto bg = _page->resolveRowRect("result_summary_bg", {0.0f, 0.0f}))
     {
         const std::string bgDir =
             res::dir("cpk_extract/common_lang/resources/Ver101_resources_common_pretutorial/image/ui/window") + "/";
         auto* frame = ax::Node::create();
         _page->addChild(frame, -2);
-        nineSlice(frame, bg, bgDir, "result_bg_base.png", "result_bg_corner_lt.png", "result_bg_corner_rt.png",
-                  "result_bg_corner_lb.png", "result_bg_corner_rb.png", "result_bg_line_top.png",
-                  "result_bg_line_bottom.png", "result_bg_line_left.png", "result_bg_line_right.png");
-        std::printf("RESULT: page frame nine-slice at (%.0f,%.0f) %.0fx%.0f\n", bg.origin.x, bg.origin.y, bg.size.width,
-                    bg.size.height);
+        nineSlice(frame, _page->frame(), *bg, bgDir, "result_bg_base.png", "result_bg_corner_lt.png",
+                  "result_bg_corner_rt.png", "result_bg_corner_lb.png", "result_bg_corner_rb.png",
+                  "result_bg_line_top.png", "result_bg_line_bottom.png", "result_bg_line_left.png",
+                  "result_bg_line_right.png");
+        std::printf("RESULT: page frame nine-slice at (%.0f,%.0f) %.0fx%.0f\n", bg->x, bg->y, bg->w, bg->h);
     }
     // Sub-header on slot 101: `setSubHeaderUi` 0x1e7f674 puts the plate at `sub_header.y - back_btn.y + y`, with
     // y = SUBHEADER_MOVE_Y(-87) + 151 = 64 -> plate 88, title 105.
@@ -936,7 +995,7 @@ namespace
 {
 /** `ResultBaseScene::initSubHeader` 0x243e968 + `setLayoutDamageBtn` 0x24404a8, once per result page: the
  *  `commonR_AreaTitle_dungeon-2.png` plate with the RESULT caption, and Damage Details on the plate's own y, x=420. */
-void buildResultChrome(UiSlotHost& host, ax::Node* page, const char* tag, float bannerY, float subOffset)
+void buildResultChrome(UiSlotHost& host, UiScene* page, const char* tag, float bannerY, float subOffset)
 {
     // Source: `setSubHeader` 0x1e7f674 places rows as `row.y - back_btn.y + y`; the summary's y is 64
     // (`ResultSummaryScene::initSubHeader` 0x244bc28) and the unit-EXP page's is 0 (0x243e968) -- 175-87 and 175-151.
@@ -955,9 +1014,9 @@ void buildResultChrome(UiSlotHost& host, ax::Node* page, const char* tag, float 
                     sp->setVisible(false);
             }
         // The button hangs on the PLATE's CENTRE (`setDamageBtn` gets `getPositionY(this+0x490)`), not its top.
-        if (ax::Rect plate; sub->layoutRect("sub_header", plate))
+        if (const auto plate = sub->resolveRowRect("sub_header", {0.0f, 0.0f}))
         {
-            bannerY = (probeResH() - (plate.origin.y + plate.size.height)) + plate.size.height * 0.5f - 42.0f;
+            bannerY = plate->y + plate->h * 0.5f - 42.0f;
         }
     }
     // The wire is the BASE file's `header_section_line` (0,0,640,34). No band: no result-scene function calls
@@ -983,18 +1042,18 @@ void buildResultChrome(UiSlotHost& host, ax::Node* page, const char* tag, float 
     spec.text   = "Damage Details";
     spec.type   = uicommon::BtnType::Small;
     spec.colour = uicommon::BtnColour::Blue;
-    spec.x      = 420.0f;
-    spec.y      = bannerY;
+    spec.pos    = {420.0f, bannerY};
+    spec.frame  = page->frame();
     spec.width  = 214.0f;
-    if (ax::Node* btn = uicommon::makeCommonBtn(spec))
+    if (ax::Node* btn = uicommon::makeCommonBtn(spec, page, "damage_btn"))
     {
         page->addChild(btn);
         std::printf("RESULT: sub-header + damage button (btnS blue %.0fx84 at x=420, y=%.0f)\n", spec.width, bannerY);
     }
 }
 
-/** The sub-header plate: an atlas frame on slot 101, anchored top-left in design space. */
-ax::Sprite* createPlate(UiSlotHost& host, const char* frame, float x, float yTop)
+/** The sub-header plate: an atlas frame on slot 101, anchored top-left in layout space. */
+ax::Sprite* createPlate(UiSlotHost& host, const char* frame, layout::LayoutPoint topLeft)
 {
     ax::Sprite* sp = ax::Sprite::createWithSpriteFrameName(frame);
     if (sp == nullptr)
@@ -1005,31 +1064,30 @@ ax::Sprite* createPlate(UiSlotHost& host, const char* frame, float x, float yTop
         return nullptr;
     }
     const ax::Size n = sp->getContentSize();
-    sp->setAnchorPoint({0.0f, 0.0f});
-    sp->setPosition({x, probeResH() - yTop - n.height});
+    layout::placeNode(sp, layout::LayoutFrame::root(probeResH()), topLeft, {n.width, n.height}, {0.0f, 0.0f});
     host.slot(UiSlotHost::kSubHeaderSlot)->addChild(sp);
-    std::printf("RESULT: banner '%s' %.0fx%.0f at (%.0f,%.0f) on slot %d\n", frame, n.width, n.height, x, yTop,
-                UiSlotHost::kSubHeaderSlot);
+    std::printf("RESULT: banner '%s' %.0fx%.0f at (%.0f,%.0f) on slot %d\n", frame, n.width, n.height, topLeft.x,
+                topLeft.y, UiSlotHost::kSubHeaderSlot);
     return sp;
 }
 
-/** One sprite from a packed file, anchored bottom-left at an axmol-space rect. */
-ax::Sprite* plate(const std::string& path, const ax::Rect& r)
+/** One sprite from a packed file, placed at a layout rect's top-left (anchor bottom-left). */
+ax::Sprite* plate(const std::string& path, layout::LayoutFrame frame, const layout::LayoutRect& r)
 {
     ax::Sprite* sp = ax::Sprite::create(path);
     if (sp == nullptr)
         return nullptr;
-    sp->setAnchorPoint({0.0f, 0.0f});
-    sp->setPosition({r.origin.x, r.origin.y});
+    layout::placeNode(sp, frame, r.topLeft(), {r.w, r.h}, {0.0f, 0.0f});
     if (const ax::Size n = sp->getContentSize(); n.width > 0 && n.height > 0)
-        sp->setScale(r.size.width / n.width, r.size.height / n.height);
+        sp->setScale(r.w / n.width, r.h / n.height);
     return sp;
 }
 
 /** `GraphicUtils::drawSpriteRect`: the base stretched inside, four corners at their own size, four edges stretched
  *  between them -- the client's nine-slice, which is how every frame on these pages is drawn. */
 void nineSlice(ax::Node* parent,
-               const ax::Rect& r,
+               layout::LayoutFrame frame,
+               const layout::LayoutRect& r,
                const std::string& dir,
                const char* base,
                const char* lt,
@@ -1041,12 +1099,11 @@ void nineSlice(ax::Node* parent,
                const char* left,
                const char* right)
 {
-    auto add = [&](const char* name, float x, float y, float w, float h) {
+    auto add = [&](const char* name, layout::LayoutPoint tl, float w, float h) {
         ax::Sprite* sp = ax::Sprite::create(dir + name);
         if (sp == nullptr)
             return;
-        sp->setAnchorPoint({0.0f, 0.0f});
-        sp->setPosition({x, y});
+        layout::placeNode(sp, frame, tl, {w, h}, {0.0f, 0.0f});
         const ax::Size n = sp->getContentSize();
         if (n.width > 0 && n.height > 0)
             sp->setScale(w / n.width, h / n.height);
@@ -1055,16 +1112,16 @@ void nineSlice(ax::Node* parent,
     const ax::Sprite* probe = ax::Sprite::create(dir + lt);
     const float cw          = probe != nullptr ? probe->getContentSize().width : 0.0f;
     const float ch          = probe != nullptr ? probe->getContentSize().height : 0.0f;
-    const float W = r.size.width, H = r.size.height, x = r.origin.x, y = r.origin.y;
-    add(base, x + cw, y + ch, W - 2 * cw, H - 2 * ch);
-    add(lt, x, y + H - ch, cw, ch);
-    add(rt, x + W - cw, y + H - ch, cw, ch);
-    add(lb, x, y, cw, ch);
-    add(rb, x + W - cw, y, cw, ch);
-    add(top, x + cw, y + H - ch, W - 2 * cw, ch);
-    add(bottom, x + cw, y, W - 2 * cw, ch);
-    add(left, x, y + ch, cw, H - 2 * ch);
-    add(right, x + W - cw, y + ch, cw, H - 2 * ch);
+    const float W = r.w, H = r.h, x = r.x, y = r.y;
+    add(base, {x + cw, y + ch}, W - 2 * cw, H - 2 * ch);
+    add(lt, {x, y}, cw, ch);
+    add(rt, {x + W - cw, y}, cw, ch);
+    add(lb, {x, y + H - ch}, cw, ch);
+    add(rb, {x + W - cw, y + H - ch}, cw, ch);
+    add(top, {x + cw, y}, W - 2 * cw, ch);
+    add(bottom, {x + cw, y + H - ch}, W - 2 * cw, ch);
+    add(left, {x, y + ch}, cw, H - 2 * ch);
+    add(right, {x + W - cw, y + ch}, cw, H - 2 * ch);
 }
 }  // namespace
 
@@ -1074,15 +1131,15 @@ void Page::buildPointRows()
 {
     if (_page == nullptr)
         return;
-    ax::Rect title;
-    if (!_page->layoutRect("result_summary_point_title_text", title))
+    const auto title = _page->resolveRowRect("result_summary_point_title_text", {0.0f, 0.0f});
+    if (!title.has_value())
     {
         std::printf("RESULT: no point title row -- the payout rows cannot be placed\n");
         return;
     }
     // `wp24` = the title label's `getPositionY() + getHeight() + 10` (0x244d290): the label IS its row box, 40 tall,
-    // so that sum is the row's BOTTOM in design space. `layoutRect` gives AXMOL y (up); `designH - origin.y` converts.
-    const float w24 = (probeResH() - title.origin.y) + 10.0f;
+    // so that sum is the row's BOTTOM in design space -- the layout rect's bottom edge is `y + h`.
+    const float w24 = title->y + title->h + 10.0f;
     // The title row is a TEXT row the CSV carries; its text is the mission's name, and the item box's is the
     // header string (`EXPD_RESULT_ITEM_HEADER`, "Items Obtained: ") -- both otherwise print their row names.
     const bool titleSet =
@@ -1109,45 +1166,40 @@ void Page::buildPointRows()
     // `element_bg.png` bar -- both code-drawn in `setLayoutPoint`.
     const std::string winDir =
         res::dir("cpk_extract/common_lang/resources/Ver101_resources_common_pretutorial/image/ui/window") + "/";
-    ax::Rect panel;
-    if (_page->layoutRect("result_summary_point_bg", panel))
+    if (const auto panel = _page->resolveRowRect("result_summary_point_bg", {0.0f, 0.0f}))
     {
         // The panel is layer 3 in the client, the title bar and rows are 4/5 -- ours was added AFTER `UiScene::create`,
         // so it tinted the title bar dark. One z below the page's own content.
         auto* panelNode = ax::Node::create();
         _page->addChild(panelNode, -1);
-        nineSlice(panelNode, panel, winDir, "result2_bg_base.png", "result2_bg_corner_lt.png",
+        nineSlice(panelNode, _page->frame(), *panel, winDir, "result2_bg_base.png", "result2_bg_corner_lt.png",
                   "result2_bg_corner_rt.png", "result2_bg_corner_lb.png", "result2_bg_corner_rb.png",
                   "result2_bg_line_top.png", "result2_bg_line_bottom.png", "result2_bg_line_left.png",
                   "result2_bg_line_right.png");
-        std::printf("RESULT: point panel drawn at (%.0f,%.0f) %.0fx%.0f\n", panel.origin.x, panel.origin.y,
-                    panel.size.width, panel.size.height);
+        std::printf("RESULT: point panel drawn at (%.0f,%.0f) %.0fx%.0f\n", panel->x, panel->y, panel->w, panel->h);
     }
     for (const Line& l : lines)
     {
         // `setLayoutPoint`'s own bar: `createGameSpriteBySpriteFrameName(element_bg.png, x=30, y=<block y>,
         // w=screenW-0x3c = 580, h=50)` -- the bar's TOP is the block's y, and the caption sits 25 px into it.
-        ax::Rect bar = {30.0f, 0.0f, probeResW() - 60.0f, 50.0f};
-        bar.origin.y = probeResH() - (l.y - 25.0f) - bar.size.height;
+        const layout::LayoutRect bar = {30.0f, l.y - 25.0f, probeResW() - 60.0f, 50.0f};
         // `element_bg.png` is an ATLAS frame (`common2.plist`), not a file -- so it is asked for by frame name.
         if (ax::Sprite* sp = ax::Sprite::createWithSpriteFrameName("element_bg.png"))
         {
-            sp->setAnchorPoint({0.0f, 0.0f});
-            sp->setPosition({bar.origin.x, bar.origin.y});
+            layout::placeNode(sp, _page->frame(), bar.topLeft(), {bar.w, bar.h}, {0.0f, 1.0f});
             const ax::Size n = sp->getContentSize();
             if (n.width > 0 && n.height > 0)
-                sp->setScale(bar.size.width / n.width, bar.size.height / n.height);
+                sp->setScale(bar.w / n.width, bar.h / n.height);
             _page->addChild(sp);
-            std::printf("RESULT: row bar '%s' design y=%.0f..%.0f (caption %.0f) x=%.0f w=%.0f\n", l.caption,
-                        probeResH() - (bar.origin.y + bar.size.height), probeResH() - bar.origin.y, l.y, bar.origin.x,
-                        bar.size.width);
+            std::printf("RESULT: row bar '%s' design y=%.0f..%.0f (caption %.0f) x=%.0f w=%.0f\n", l.caption, bar.y,
+                        bar.y + bar.h, l.y, bar.x, bar.w);
         }
         else if (logx::once("element_bg.png"))
             logx::emit(logx::Cat::Content, logx::Level::Error, "content.missing",
                        logx::fmt("RESULT: row bar '%s' MISSING (element_bg.png not in cache)", l.caption),
                        {{"logical", "element_bg.png"}, {"kind", "sprite_frame"}, {"row", l.caption}});
         // The arguments are ANCHORS: caption align 4 (left-middle) at x=40, value align 6 (right-middle) at x=420.
-        if (uicommon::TextRow* cap = uicommon::TextRow::create(l.caption, 40.0f, l.y, 4, 22))
+        if (uicommon::TextRow* cap = uicommon::TextRow::create(l.caption, _page->frame(), {40.0f, l.y}, 4, 22, true, 2))
         {
             _page->addChild(cap);
             // The gil line is `RESULT_GIL` THEN the coin: `createGameSpriteBySpriteFrameName(common, "icon_coin.png",
@@ -1157,8 +1209,7 @@ void Page::buildPointRows()
                 const float iconX = 40.0f + cap->designWidth() + 5.0f;
                 if (auto* coin = ax::Sprite::createWithSpriteFrameName("icon_coin.png"))
                 {
-                    coin->setAnchorPoint({0.0f, 0.5f});
-                    coin->setPosition({iconX, probeResH() - l.y});
+                    layout::placeNodeAnchor(coin, _page->frame(), {iconX, l.y}, {0.0f, 0.5f});
                     _page->addChild(coin);
                     std::printf("RESULT: gil coin at x=%.0f (caption width %.0f + 5) size %.0fx%.0f\n", iconX,
                                 cap->designWidth(), coin->getContentSize().width, coin->getContentSize().height);
@@ -1169,14 +1220,14 @@ void Page::buildPointRows()
                                {{"logical", "icon_coin.png"}, {"kind", "sprite_frame"}});
             }
         }
-        if (uicommon::TextRow* val = uicommon::TextRow::create(l.value, 420.0f, l.y, 6, 22))
+        if (uicommon::TextRow* val = uicommon::TextRow::create(l.value, _page->frame(), {420.0f, l.y}, 6, 22, true, 2))
             _page->addChild(val);
         std::printf("RESULT: payout row '%s' = %s at y=%.0f\n", l.caption, l.value.c_str(), l.y);
     }
 }
 
-// The footer: `setLayoutFooter` 0x244cd70 supplies the three `*_btn_offset` rows, `setRematchBtn` 0x24406c0 and
-// `setHelperBtn` 0x24410f0 build the buttons into them. Captions are text keys: "Repeat", "Next", "(New Companion)".
+// The footer: `setLayoutFooter` 0x244cd70 dispatches vtable 0x948/0x950/0x958 to `setRematchBtn` 0x24405f8,
+// `setNextBtn` 0x2441280, `setHelperBtn` 0x2441368; the host positions from the `*_btn_offset` anchor rows (§1b).
 namespace
 {
 UiScene* makeResultFooterRows()
@@ -1212,15 +1263,17 @@ void Page::buildFooterButtons(UiScene& rows, bool companionLine)
         return;
     const auto button = [this, &rows](const char* row, const char* tapName, const char* key, const char* frame,
                                       const char* held, float height) -> ax::Node* {
-        ax::Rect r;
-        if (!rows.layoutRect(row, r))
+        const auto anchor = rows.resolveRowRect(row, {0.0f, 0.0f});
+        if (!anchor.has_value())
         {
             if (logx::once(row))
                 logx::emit(logx::Cat::Content, logx::Level::Error, "content.missing",
                            logx::fmt("RESULT: footer row '%s' MISSING", row), {{"logical", row}, {"kind", "row"}});
             return nullptr;
         }
-        r.size = {214.0f, height};
+        // The client keeps the anchor row's BOTTOM edge and gives the button its own size (the offset rows are
+        // containers: 150x100 frames stretched to 214x100, and only X/Y are read).
+        const layout::LayoutRect r = {anchor->x, anchor->y + anchor->h - height, 214.0f, height};
         return _page->addAtlasButton(tapName, r, frame, held, uiText(key), 22.0f, ax::Rect(67.0f, 0.0f, 20.0f, height));
     };
     _page->setOnActivate([this](const std::string& name) {
@@ -1232,24 +1285,41 @@ void Page::buildFooterButtons(UiScene& rows, bool companionLine)
     ax::Node* rematch = button("result_rematch_btn_offset", "result_rematch_btn", "RESULT_FOOTER_BTN_REMATCH",
                                "commonR_btnM_bg-blue-off.png", "commonR_btnM_bg-blue-on.png", 100.0f);
     // `setRematchBtn` 0x24405f8 builds both captions here (Repeat + "(New Companion)" above it); `setHelperBtn`
-    // 0x24441368 is the Friend/Guest picker. The line's size/offset is INFERRED from the emulator frame.
+    // 0x2441368 is the Friend/Guest picker. The line's size/offset is INFERRED from the emulator frame.
     if (companionLine && rematch != nullptr)
     {
-        ax::Rect r;
-        if (rows.layoutRect("result_rematch_btn_offset", r))
-            // The rect is y-UP (Axmol); the button rows are read y-down, hence the flip before adding the offset.
-            if (auto* sub = uicommon::TextRow::create(uiText("RESULT_FOOTER_BTN_SELECT_HELPER"),
-                                                      r.origin.x + r.size.width * 0.5f,
-                                                      probeResH() - (r.origin.y + r.size.height) + 22.0f, 5, 18))
+        if (const auto r = rows.resolveRowRect("result_rematch_btn_offset", {0.0f, 0.0f}))
+            if (auto* sub = uicommon::TextRow::create(uiText("RESULT_FOOTER_BTN_SELECT_HELPER"), _page->frame(),
+                                                      {r->x + r->w * 0.5f, r->y + 22.0f}, 5, 18))
             {
                 sub->setLocalZOrder(60);
                 _page->addChild(sub);
             }
     }
-    // Green is a colour call from the emulator: the two frames `setRematchBtn`'s strings carry are both
-    // blue, and the green pair exists in the same atlas -- matched to the observation, not to a recovered branch.
-    _nextBtn = button("result_next_btn_offset", "result_next_btn", "TO_NEXT", "commonR_btnM_bg-green-off.png",
-                      "commonR_btnM_bg-green-on.png", 100.0f);
+    // The one footer `createCommonBtn` site: `setNextBtn` 0x2441280 -> 0x2441308 (btnM green w=214, "TO_NEXT",
+    // fontPx -1 -> 24) at the `result_next_btn_offset` anchor row. Rematch/helper are hand-built; they stay.
+    {
+        const std::string nextText = uiText("TO_NEXT");
+        if (const auto r = rows.resolveRowRect("result_next_btn_offset", {0.0f, 0.0f}))
+        {
+            uicommon::BtnSpec spec;
+            spec.text   = nextText.c_str();
+            spec.type   = uicommon::BtnType::Medium;
+            spec.colour = uicommon::BtnColour::Green;
+            spec.pos    = {r->x, r->y + r->h - 100.0f};
+            spec.frame  = _page->frame();
+            spec.width  = 214.0f;
+            if (ax::Node* btn = uicommon::makeCommonBtn(spec, _page, "result_next_btn"))
+            {
+                _page->addChild(btn);
+                _nextBtn = btn;
+            }
+        }
+        else if (logx::once("result_next_btn_offset"))
+            logx::emit(logx::Cat::Content, logx::Level::Error, "content.missing",
+                       logx::fmt("RESULT: footer row 'result_next_btn_offset' MISSING"),
+                       {{"logical", "result_next_btn_offset"}, {"kind", "row"}});
+    }
     if (!companionLine)
         button("result_helper_btn_offset", "result_helper_btn", "RESULT_FOOTER_BTN_SELECT_HELPER",
                "commonR_btnS_bg-blue-off.png", "commonR_btnS_bg-blue-on.png", 84.0f);
@@ -1294,8 +1364,10 @@ std::string Page::tapAt(float localX, float localY)
 {
     if (_page == nullptr)
         return {};
-    const std::string took = _page->handleTouchAt(localX, localY);
-    _page->handlePointerUp(localX, localY);
+    // The probe feeds scene-local y-up; the walk is layout-space, so convert once at this boundary.
+    const layout::LayoutPoint p = layout::fromScenePoint({localX, localY}, _page->frame());
+    const std::string took      = _page->handleTouchAt(p);
+    _page->handlePointerUp(p);
     return took;
 }
 
@@ -1304,8 +1376,7 @@ void Page::collect(UiScene* scene)
     for (const char* row : kSummaryRows)
     {
         ++_rowsAsked;
-        ax::Rect r;
-        if (scene->layoutRect(row, r))
+        if (scene->rowOrigin(row).has_value())
             ++_rowsBuilt;
     }
 }
@@ -1314,32 +1385,38 @@ void Page::collect(UiScene* scene)
 // `element_bg` bar, a 50x50 icon at x=40, name at x=100 (size 22) and count at x=358, pitch 55.
 void Page::buildItemRows()
 {
-    ax::Rect titleBg, clip, barRect;
-    if (_page == nullptr || !_page->layoutRect("result_summary_item_title_bg", titleBg))
+    const auto titleBg =
+        _page != nullptr ? _page->resolveRowRect("result_summary_item_title_bg", {0.0f, 0.0f}) : std::nullopt;
+    if (!titleBg.has_value())
         return;
     // Both title rows are DEAD CSV: the client reads the plate's y and never draws it, and the text row is never
     // given a string -- ours printed its row name, which is the extra title seen in the emulator.
     _page->setRowVisible("result_summary_item_title_bg", false);
     _page->setRowVisible("result_summary_item_title_text", false);
-    const float top = probeResH() - titleBg.origin.y - titleBg.size.height;  // the row's top, in design space
+    const float top = titleBg->y;  // the row's top, in design space (layout y-down)
 
     const std::vector<const Payout*> items = _model.items();
     std::printf("RESULT: loot block at y=%.0f, %zu item(s), pitch 55\n", top, items.size());
 
     // The viewport: the client's clip row, but starting at the FIRST ROW -- its own `_clip_area` row begins 60 px
     // below that (400 vs 340), which cannot clip the first row without hiding it.
-    if (!_page->layoutRect("result_summary_item_clip_area", clip))
-        clip = {10.0f, probeResH() - 615.0f, 620.0f, 215.0f};
+    layout::LayoutRect clip;
+    if (const auto clipRow = _page->resolveRowRect("result_summary_item_clip_area", {620.0f, 215.0f}))
+        clip = *clipRow;
+    else
+        clip = {10.0f, 400.0f, 620.0f, 215.0f};
     // The rows start 60 px ABOVE this row (the client's own relationship: block 340, clip 400), so the viewport is
     // the clip's BOTTOM up to the first row -- extending the stencil upward, not shrinking it.
-    const float firstRowY = probeResH() - top;  // axmol y of the first bar's top
-    clip.size.height      = firstRowY - clip.origin.y;
-    _page->layoutRect("result_summary_item_scrl_bar", barRect);
+    const float clipBottom = clip.y + clip.h;  // the row's own bottom edge, design y-down
+    clip                   = {clip.x, top, clip.w, clipBottom - top};
+    const auto barRect     = _page->resolveRowRect("result_summary_item_scrl_bar", {15.0f, 215.0f});
 
     UiScrollList& list = _loot;
     UiScrollList::Spec spec;
+    // The clip/bar rows are LAYOUT rects (top-left, y-down) -- the list's own Spec convention (Stage 4A).
+    spec.frame     = _page->frame();
     spec.clip      = clip;
-    spec.bar       = barRect;
+    spec.bar       = barRect.has_value() ? *barRect : layout::LayoutRect{};
     spec.rowHeight = 55.0f;
     // `image/ui/window`, not `image/ui/common`: the seven `scroll_*` PNGs live there, and the client names them from
     // `ScrollBar::setLayout` as `image/ui/window/scroll_*.png`. The old directory exists but holds only `common_bg*`.
@@ -1351,16 +1428,14 @@ void Page::buildItemRows()
     for (std::size_t i = 0; i < items.size(); ++i)
     {
         const Payout& it   = *items[i];
-        const float rowTop = 0.0f - static_cast<float>(i) * 55.0f;  // content space: 0 is the clip's top
+        const float rowTop = static_cast<float>(i) * 55.0f;  // content layout: 0 is the clip's top, y grows down
         // bar
         if (ax::Sprite* sp = ax::Sprite::createWithSpriteFrameName("element_bg.png"))
         {
-            sp->setAnchorPoint({0.0f, 1.0f});
-            sp->setPosition({20.0f, rowTop});  // content x: 30 - clip x (10)
+            list.placeContentNode(sp, {20.0f, rowTop}, {580.0f, 50.0f}, {0.0f, 1.0f});  // content x: 30 - clip x (10)
             const ax::Size n = sp->getContentSize();
             if (n.width > 0 && n.height > 0)
                 sp->setScale(580.0f / n.width, 50.0f / n.height);
-            list.content()->addChild(sp);
         }
         // icon: 50x50 at x=40, centred on the bar -- over the client's own UNDERLAY, which is a single image drawn
         // first (`item_frame_bg.png`), not the item art itself.
@@ -1369,11 +1444,9 @@ void Page::buildItemRows()
             "/item_frame_bg.png";
         if (ax::Sprite* bg = ax::Sprite::create(frameBg))
         {
-            bg->setAnchorPoint({0.0f, 0.5f});
-            bg->setPosition({30.0f, rowTop - 25.0f});
+            list.placeContentNode(bg, {30.0f, rowTop}, {50.0f, 50.0f}, {0.0f, 0.5f});
             bg->setScale(50.0f / std::max(1.0f, bg->getContentSize().width),
                          50.0f / std::max(1.0f, bg->getContentSize().height));
-            list.content()->addChild(bg, 0);
             std::printf("RESULT: loot underlay '%s' %0.fx%0.f -> 50x50 at design (40, %.0f)\n", "item_frame_bg.png",
                         bg->getContentSize().width, bg->getContentSize().height,
                         top + static_cast<float>(i) * 55.0f + 25.0f);
@@ -1387,11 +1460,9 @@ void Page::buildItemRows()
         {
             if (ax::Sprite* s = ax::Sprite::create(icon))
             {
-                s->setAnchorPoint({0.0f, 0.5f});
-                s->setPosition({30.0f, rowTop - 25.0f});  // content x 40 - 10
+                list.placeContentNode(s, {30.0f, rowTop}, {50.0f, 50.0f}, {0.0f, 0.5f});  // content x 40 - 10
                 s->setScale(50.0f / std::max(1.0f, s->getContentSize().width),
                             50.0f / std::max(1.0f, s->getContentSize().height));
-                list.content()->addChild(s);
             }
         }
         else
@@ -1406,43 +1477,36 @@ void Page::buildItemRows()
             if (ax::Sprite* s = ax::Sprite::create(res::dir("cpk_extract/common_lang/item/Ver167_item1_common") +
                                                    "/icon_unknown.png"))
             {
-                s->setAnchorPoint({0.0f, 0.5f});
-                s->setPosition({30.0f, rowTop - 25.0f});
+                list.placeContentNode(s, {30.0f, rowTop}, {50.0f, 50.0f}, {0.0f, 0.5f});
                 s->setScale(50.0f / std::max(1.0f, s->getContentSize().width),
                             50.0f / std::max(1.0f, s->getContentSize().height));
-                list.content()->addChild(s);
             }
         }
         // name at x=100 (fix width 350), count at x=358 -- both on the bar's mid-line, size 22 -> 17 drawn
         std::string name = it.name;
         if (name.empty())
             name = itemNameFromText(it.id);
-        // Labels in CONTENT space (a design-space `TextRow` would place itself against the screen). Sizes are what the
-        // client asks for: the List path runs `adjustFontSize`, so 24 draws 19.
-        const auto label = [&list](const std::string& text, float x, float yMid, float asked) {
+        // Labels in CONTENT layout space (a design-space `TextRow` would place itself against the screen). Sizes are
+        // what the client asks for: the List path runs `adjustFontSize`, so 24 draws 19.
+        const auto label = [&list](const std::string& text, float x, float yTop, float asked) {
             if (ax::Label* l =
                     ClientText::createLabel(text, ClientText::drawnSize(asked), ax::Color32(255, 255, 255, 255)))
-            {
-                l->setAnchorPoint({0.0f, 0.5f});
-                l->setPosition({x, yMid});
-                list.content()->addChild(l);
-            }
+                list.placeContentNode(l, {x, yTop}, {0.0f, 0.0f}, {0.0f, 0.5f});
         };
         // Name: `createStringLabelListWithFixWidthSize(x=100, w=260, align 4, font 0x18=24)`, not 22 and not 350.
-        label(name, 90.0f, rowTop - 25.0f, 24.0f);  // design x 100 - clip x 10
+        label(name, 90.0f, rowTop + 25.0f, 24.0f);  // design x 100 - clip x 10
         // KIND branch, not a count test: `getText("MULTIPLE") + itoa(count)` at x=358, only on kind 0x1c. Our drops
         // are kind 0x14, so they print nothing -- which is why the live page shows no quantities.
         if (it.sub == 0x1c)
-            label(uiText("MULTIPLE") + std::to_string(it.count), 348.0f, rowTop - 25.0f, 22.0f);
+            label(uiText("MULTIPLE") + std::to_string(it.count), 348.0f, rowTop + 25.0f, 22.0f);
         // The rim over the art: `item_frame_<n>.png` from the `item_frame` atlas. The client picks `n` from the item's
         // rarity; the rarity column is not read yet, so this is the kind DEFAULT the reward icons already use (6).
         if (ax::Sprite* rim = ax::Sprite::createWithSpriteFrameName("item_frame_6.png"))
         {
-            rim->setAnchorPoint({0.0f, 0.5f});
-            rim->setPosition({30.0f, rowTop - 25.0f});
+            list.placeContentNode(rim, {30.0f, rowTop}, {50.0f, 50.0f}, {0.0f, 0.5f});
+            rim->setLocalZOrder(3);
             rim->setScale(50.0f / std::max(1.0f, rim->getContentSize().width),
                           50.0f / std::max(1.0f, rim->getContentSize().height));
-            list.content()->addChild(rim, 3);
             std::printf("RESULT: loot rim item_frame_6.png %.0fx%.0f -> 50x50 over the art\n",
                         rim->getContentSize().width, rim->getContentSize().height);
         }

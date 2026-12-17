@@ -50,6 +50,9 @@ using AxRenderArg = ax::Renderer*;
 
 class UiScene;     // the shipped-screen probe (UiScene.h); MainScene holds it for headless activation
 class UiSlotHost;  // the client's layer rack (UiSlotHost.h) -- the result page builds into it
+class UiScreen;    // screen-runtime contract (UiScreenRouter.h)
+class UiScreenRouter;
+class UiInputSurface;
 namespace result
 {
 class Flow;  // the result sequence (battle_results/BattleResultFlow.h)
@@ -95,14 +98,9 @@ public:
     void update(float delta) override;
     void visit(AxRenderArg renderState, const ax::Mat4& parentTransform, uint32_t parentFlags) override;
 
-    // PROBE_MODE=play: tear the title down and build home. A STATIC MEMBER, not a free function, because it
-    // touches the private `_splashBg` / `_ui`; called from the title's `onActivate` lambda (which lives in
-    // the free makeTitleUi() and so cannot reach a non-static member) and from update()'s headless timer.
-    void playAdvanceToHome();
-
-    // Build home at z=5 and install the hot-compare reload: one entry point for the three sites (the reload must
-    // repoint `_ui`). The FOOTER HOME tab rebuilds so the entry animation replays -- OURS, the client has no such
-    // behaviour -- and it is NOT in `makeHomeUi()`, whose rebuild would leave `_ui` dangling and the knobs stranded.
+    // Build home through the screen router and install the hot-compare reload: one entry point for the three
+    // sites (the reload must repoint `_ui`). The FOOTER HOME tab rebuilds so the entry animation replays -- OURS,
+    // the client has no such behaviour -- and it is NOT in `makeHomeUi()`, whose rebuild would leave `_ui` dangling.
     UiScene* buildHomeScreen();
 
     // ---- the authored title's own actions (D-6) ----
@@ -115,18 +113,36 @@ public:
     // is torn down and home built behind it, then out. OURS, not recovered: no `TransitionFade` call in the client's
     // title path, and `playBuiltInSe(2)`'s cue id is unassigned in the audio note, so only the press SE plays.
     void titleFadeToHome(UiScene* title);
-    // The vortex route (home tile tag 13): the client enters GateEntryScene (604) -> GateScene (601). This
-    // one scene swaps screens behind a black sheet at the client's own step (20 alpha/update).
+    // The vortex route (home tile tag 13): the client enters GateEntryScene (604) -> GateScene (601). Home and
+    // the vortex flow go through the screen router (default work-band slide).
     void leaveHomeToVortex(UiScene* home);
     void returnFromVortex();
-    // Hand the process to another PROBE_MODE by rebuilding the scene -- how a finished chain (the departure
-    // page's DEPART) reaches the battle. The client changes scene here too; only the carrier differs.
+    // The Units route (home footer_unit): the client enters UnitTopScene (200) Manage Party by the object route.
+    void leaveHomeToUnitTop(UiScene* home);
+    void returnHomeFromUnitTop();
+    // Switches modes through the router's slot transition (Vortex <-> BattleScreen) rather than replacing
+    // the whole scene; `vortex`/`nexus` returns to the selector, `battle` enters BattleScreen.
     void requestSceneMode(const char* mode);
-    void fadeThroughBlack(const char* tag, std::function<void()> swap);
-    // One update of the scene-change fade: 20 alpha per update, the client's `fadeOut`/`fadeIn` step.
-    void advanceFade();
 
 private:
+    enum class RouteScreen
+    {
+        Title,
+        Home,
+        Vortex,
+        UnitTop
+    };
+    bool routeTo(RouteScreen kind, bool animate, bool showIntro = false, bool startBgm = false);
+    UiScene* buildHomeInto(UiSlotHost& host, bool startBgm);
+    struct RouterScreen;
+    struct BattleScreen;
+    void buildBattleScreen(UiSlotHost& host);
+    void teardownBattleScreen(UiSlotHost& host);
+    void setBattleInputEnabled(bool on);
+    // `_input` is declared before `_router` so the router (and its slot children's onExit) is torn down while
+    // the surface is still alive; the router owns its screens.
+    std::unique_ptr<UiInputSurface> _input;
+    std::unique_ptr<UiScreenRouter> _router;
     efk::EffectManager* _manager = nullptr;
     efk::EffectEmitter* _emitter = nullptr;
     // The A/B pair's other arm: `PROBE_FX_IMPL=bishamon` plays the SOURCE .bmb with the client's own runtime
@@ -167,13 +183,10 @@ private:
     // Show logo `index` (and, when `index == _splashAssets.size()`, report that the sequence is done).
     void startSplashLogo(int index, bool immediate = false);
     void skipSplash();
-    UiScene* _ui         = nullptr;   // non-null in ui mode (PROBE_UI_ACT drives it)
-    ax::Node* _vortex    = nullptr;   // PROBE_MODE=vortex's chain node when entered from home
-    bool _transitioning  = false;     // the fade sheet is up; refuse a second scene change
-    ax::Node* _fadeSheet = nullptr;   // the black sheet, stepped in `advanceFade`
-    std::function<void()> _fadeSwap;  // built at full black, then the sheet fades up
-    int _fadeAlpha    = 0;
-    bool _fadeInPhase = false;
+    UiScene* _ui        = nullptr;  // non-null in ui mode (PROBE_UI_ACT drives it)
+    ax::Node* _vortex   = nullptr;  // PROBE_MODE=vortex's chain node when entered from home
+    ax::Node* _unitTop  = nullptr;  // Manage Party route marker: the outer rack slot-3 node (play/unittop)
+    bool _transitioning = false;    // a whole-scene mode change is in flight; refuse a second
     // The battle's touch rule, kept as a member because its 400 ms hold is clocked from `update()`
     // (a press's hold does not produce pointer events). Null outside battle mode.
     std::shared_ptr<BattleTouch> _battleTouch;
@@ -221,16 +234,20 @@ private:
     // The wave's view half: the field node the enemy sprites live on, their scale, and the live pointers.
     ax::Node* _battleFieldNode  = nullptr;
     ax::Node* _battleCanvasNode = nullptr;  // the canvas the tiles/effects sit on; the chest parents here
-    // The result sequence: the flow owns the model + the page, the host owns the slot rack the page builds into.
+    UiScene* _battleInfoUi      = nullptr;  // the screen-anchored battle info overlay (disabled with the battle)
     /** The hand-over: `MissionEndScene` 10012's job, done here because the host has no scene stack. */
     void beginResultSequence();
 
-    // Declaration order is load-bearing: the rack comes first so it dies last (members die in reverse). The flow's
-    // ~Page removes the page through the rack's slots; rack-first would use freed memory (the live run's SIGSEGV).
-    std::unique_ptr<UiSlotHost> _resultHost;
+    // The result sequence: Flow owns the model and page factories; UiScreenRouter owns the live Page.
     std::unique_ptr<result::Flow> _resultFlow;
-    bool _pendingResultAdvance = false;  // Next was pressed; the swap happens next frame (the page deletes itself)
-    bool _pendingVortexExit    = false;  // the sequence ended: back to the mission selector, next frame
+    bool _pendingResultAdvance     = false;  // Next was pressed; the router advance starts next frame
+    bool _pendingResultLog         = false;  // log the routed page's row score after its transition builds it
+    bool _pendingVortexExit        = false;  // the sequence ended: back to the mission selector, next frame
+    bool _pendingResultExitCleanup = false;  // clear the result flow after the selector transition finishes
+    int _modeFlowStage    = -1;  // PROBE_MODE=battleroute: the in-place Vortex -> battle -> result -> Vortex walk
+    int _modeFlowAt       = 0;
+    bool _resultProbeAuto = false;  // PROBE_MODE=resultlive: drive Next through the live router path
+    int _resultProbeTicks = 0;
     void returnToMissionSelect();
     int _resultPageRows = -1;     // the page's own row score, logged once at the hand-over
     std::string _preTurnFixture;  // the pre-turn queue's source, re-armed per wave (the client rebuilds it)

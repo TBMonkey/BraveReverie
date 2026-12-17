@@ -2768,16 +2768,54 @@ void Ss5PartNode::draw(const ax::SceneRenderState& state, const ax::Mat4& transf
     _command.init(_globalZOrder);
     ss5::setCommandState(_command, _programState, _blendFunc);
 
+    // The quad colors already carry the part's own opacity (and premultiplied texture handling) from
+    // Player::setFrame. A slot fade lives on the non-part ancestors (UiScene -> ... -> Player): walk those
+    // real opacities, skipping Ss5PartNode ancestors whose alpha is already folded into instance parts via
+    // _InstanceAlpha. ONE-src premultiplied, MUL and SUB quads scale RGB+alpha; SRC_ALPHA MIX/ADD scale alpha.
+    ax::V3F_T2F_C4B_Quad quad = _quad;
+    float fade                = 1.0f;
+    for (ax::Node* parent = getParent(); parent != nullptr; parent = parent->getParent())
+        if (dynamic_cast<const Ss5PartNode*>(parent) == nullptr)
+            fade *= static_cast<float>(parent->getOpacity()) / 255.0f;
+    fade = std::max(0.0f, std::min(1.0f, fade));
+    if (fade < 0.999f)
+    {
+        const bool scaleRgb   = _blendFunc.src == ax::rhi::BlendFactor::ONE ||
+                                _blendFunc.src == ax::rhi::BlendFactor::DST_COLOR ||
+                                _blendFunc.dst == ax::rhi::BlendFactor::ONE_MINUS_SRC_COLOR;
+        auto scaleRgbAndAlpha = [fade](auto& c) {
+            c.r = static_cast<uint8_t>((float)c.r * fade + 0.5f);
+            c.g = static_cast<uint8_t>((float)c.g * fade + 0.5f);
+            c.b = static_cast<uint8_t>((float)c.b * fade + 0.5f);
+            c.a = static_cast<uint8_t>((float)c.a * fade + 0.5f);
+        };
+        auto scaleAlpha = [fade](auto& c) { c.a = static_cast<uint8_t>((float)c.a * fade + 0.5f); };
+        if (scaleRgb)
+        {
+            scaleRgbAndAlpha(quad.tl.color);
+            scaleRgbAndAlpha(quad.tr.color);
+            scaleRgbAndAlpha(quad.bl.color);
+            scaleRgbAndAlpha(quad.br.color);
+        }
+        else
+        {
+            scaleAlpha(quad.tl.color);
+            scaleAlpha(quad.tr.color);
+            scaleAlpha(quad.bl.color);
+            scaleAlpha(quad.br.color);
+        }
+    }
+
     // The node transform must be pushed here.  A CustomCommand carries no model-view of its own
     // (only TrianglesCommand/MeshCommand assign `_mv`), and RenderCommand::init()'s transform
-    // argument is used ONLY to compute 3D depth - so passing it to init() silently drops it and
-    // every part draws at a fixed place while the animation runs underneath.  This is the idiom
-    // Axmol's own DrawNode::updateUniforms uses.
+    // argument is used ONLY to compute 3D depth - so passing it silently drops it and every part
+    // draws at a fixed place while the animation runs underneath.  This is the idiom Axmol's own
+    // DrawNode::updateUniforms uses.
     const ax::Mat4 mvp = state.getViewProjectionMatrix() * transform;
     _programState->setUniform(_programState->getUniformLocation("u_MVPMatrix"), mvp.m, sizeof(mvp.m));
 
     _programState->setTexture(_texture->getRHITexture());
-    _command.updateVertexBuffer(&_quad, sizeof(_quad));
+    _command.updateVertexBuffer(&quad, sizeof(quad));
     state.getRenderer()->addCommand(&_command);
 }
 

@@ -1,8 +1,10 @@
 #include "party/PrepUi.h"
 #include "core/Log.h"
+#include "core/UiPlacement.h"  // layout:: value types + placeNodeAnchor (the single y-flip boundary)
 
 #include "res/ResourceProvider.h"
 
+#include <algorithm>
 #include <cstdio>
 #include <vector>
 
@@ -146,6 +148,70 @@ void loadPrepAssets()
                 "unit_partybg_summon.png");
         }
     printf("PREP: %d atlas(es) loaded, search path %s\n", loaded, unitPlain().c_str());
+}
+
+bool buildDeckPager(UiScene* page, int activeMark)
+{
+    if (page == nullptr)
+        return false;
+    const auto org = page->rowOrigin("mission_start_pos_mark_off");
+    const auto sz  = page->rowExplicitSize("mission_start_pos_mark_off");
+    if (!org.has_value() || !sz.has_value())
+        return false;
+    constexpr int kDecks        = 5;
+    const layout::LayoutFrame f = page->frame();
+    // `getMarkPosition(i, n)`: x = row.x + (row.w - n*20)/2 + i*18, n = 5 marks; `setScrlList` computes
+    // n = maxDeck/2 = 5 for maxDeck >= 6, and the host models 5 decks.
+    const float x0 = org->x + (sz->w - static_cast<float>(kDecks) * 20.0f) * 0.5f;
+    // Client's y = getY() - 3 (TOP-LEFT, top-down): the mark's TOP edge sits 3 px above the row's top; the
+    // 20x20 frame makes that the same pixels as the old bottom-edge pin 3 px above the row's bottom.
+    const float markTopY = org->y - 3.0f;
+    const int on         = std::clamp(activeMark, 0, kDecks - 1);
+    for (int i = 0; i < kDecks; ++i)
+        if (auto* off = ax::Sprite::createWithSpriteFrameName("positionmark_off.png"))
+        {
+            layout::placeNodeAnchor(off, f, {x0 + static_cast<float>(i) * 18.0f, markTopY}, {0.0f, 1.0f});
+            page->addChild(off, 1);
+        }
+        else
+            logx::emit(logx::Cat::Content, logx::Level::Error, "content.missing",
+                       logx::fmt("PREP: positionmark_off.png UNRESOLVED - the deck pager's OFF marks draw blank"),
+                       {{"logical", "positionmark_off.png"}, {"kind", "sprite_frame"}});
+    if (auto* onMark = ax::Sprite::createWithSpriteFrameName("positionmark_on.png"))
+    {
+        layout::placeNodeAnchor(onMark, f, {x0 + static_cast<float>(on) * 18.0f, markTopY}, {0.0f, 1.0f});
+        page->addChild(onMark, 2);
+    }
+    else
+        logx::emit(logx::Cat::Content, logx::Level::Error, "content.missing",
+                   logx::fmt("PREP: positionmark_on.png UNRESOLVED - the deck pager's ON mark draws blank"),
+                   {{"logical", "positionmark_on.png"}, {"kind", "sprite_frame"}});
+    // Arrow glyph centers 439/611 derived statically from createPartyPagingSprites 0x26cab74 fillRect + parade rows
+    // (right 600+11, left 450-11); runtime gated on maxDeck > 5 (host models 5), so alignment is observational.
+    const float arrowY = org->y + 2.0f;  // old y-up `rowBottom - 2`: 2 px below the row's TOP edge
+    for (const float arrowX : {439.0f, 611.0f})
+        if (auto* arrow = ax::Sprite::createWithSpriteFrameName("quest_ev_arrow1.png"))
+        {
+            layout::placeNodeAnchor(arrow, f, {arrowX, arrowY}, {0.5f, 0.5f});
+            arrow->setScaleX(arrowX < 500.0f ? -1.0f : 1.0f);
+            page->addChild(arrow, 1);
+        }
+        else
+            logx::emit(logx::Cat::Content, logx::Level::Error, "content.missing",
+                       logx::fmt("PREP: quest_ev_arrow1.png UNRESOLVED - the deck pager's arrows draw blank"),
+                       {{"logical", "quest_ev_arrow1.png"}, {"kind", "sprite_frame"}});
+    // The CSV's own two mark rows sit on top of the set, so they are hidden once their rect has been read.
+    page->setRowVisible("mission_start_pos_mark_off", false);
+    page->setRowVisible("mission_start_pos_mark_on", false);
+    // Both arrow rows come from `layout_mission_start_party.csv`, so both screens calling this helper carry them.
+    const char* arrowRows[] = {"mission_start_arrow_l", "mission_start_arrow_r"};
+    // `UnitPartyCommon::setScrlArrow` 0x26ca9f0: each sprite gets `GameUtils::createFlashingAnime(0)`
+    // 0x19f6f9c -> 0x19f6fbc = RepeatForever{DelayTime(1.0), FadeOut(0.6), FadeIn(0.3)}, same phase L+R.
+    for (const char* arrowRow : arrowRows)
+        if (ax::Node* arrow = page->firstNode(arrowRow))
+            arrow->runAction(ax::RepeatForever::create(ax::Sequence::create(
+                ax::DelayTime::create(1.0f), ax::FadeOut::create(0.6f), ax::FadeIn::create(0.3f), nullptr)));
+    return true;
 }
 
 }  // namespace prep

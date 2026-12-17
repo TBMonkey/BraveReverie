@@ -15,6 +15,11 @@
 
 using namespace ax;
 
+const char* unitNumberFontPath()
+{
+    return "cpk_extract/apk/common/font/unit_num18_outline.fnt";
+}
+
 namespace
 {
 struct Glyph

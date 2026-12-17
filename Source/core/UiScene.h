@@ -10,6 +10,8 @@
 #pragma once
 
 #include "MainScene.h"
+#include "UiInputSurface.h"
+#include "UiPlacement.h"  // layout:: value types + the single y-flip boundary (LayoutFrame, placeNode*)
 
 #include <array>
 #include <functional>
@@ -191,9 +193,8 @@ struct UiLayoutConfig
     // handler - the host's stand-in for the client's tag dispatch in `touchEnded`
     // (`GameScene::isTouchButton(tag, ...)` -> that tag's handler).
     std::function<void(const std::string&)> onActivate;
-    // The press's RAW stream, in LOCAL design space, for interaction the row walk does not model; the
-    // client's `touch*` handlers always run, so it fires anyway. True = the DOWN phase's claim, so the
-    // engine delivers moves and UP (an unclaimed down never gets its up). `PROBE_TOUCH`/`PROBE_SWIPE` drive it.
+    // The press's RAW stream, in SCENE-LOCAL y-up (Axmol) -- THE world-rule bridge: every UI/hit/slide path is
+    // layout-space; this one callback converts back via toScenePoint (BattleTouch reads y-up). True = DOWN claim.
     std::function<bool(PointerPhase, float, float)> onPointer;
     // Rows the client builds LATE. `TitleScene` does not build its UI in `initialize()`: `setTitle()` starts
     // the fade, and `updateEvent()` (0x1e5a8b4) runs `loadFiles()` + `setLayout()` -- the builders of the
@@ -211,6 +212,9 @@ struct UiLayoutConfig
     // Rows the client draws TWICE: the original plus a BLACK copy at (+1,+1) behind it (the header bar's
     // `StringLabelList` shadow).
     std::vector<std::string> shadowRows;
+    // Rows whose label gets the client's glow: `LayoutUtils::createTopLayoutBtnM` 0x1a4aa08 puts a
+    // `commonR_btnSquare_textGlow.png` 9-slice behind each top button's text.
+    std::vector<std::string> textGlowRows;
     // LIST-path rows (`createStringLabelList`): the size goes through `TextManager::adjustFontSize` (`max(size,6)-5`,
     // 24 draws 19) and align 4/5/6 centres on the ROW BOX's mid-line.
     std::vector<std::string> listPathRows;
@@ -218,17 +222,24 @@ struct UiLayoutConfig
     // that shows them -- declared once, not remembered per screen.
     std::map<std::string, std::string> stateRows;
 
-    // Recovered per-label presentation: not at the row's corner -- the client derives a reference point,
-    // then SHIFTS it by the text width and the FONT SIZE (a line-height proxy) per a 3x3 enum (0x1a306ec,
-    // table 0x2f34c30: 2 = x-w/2 ... 9 = x-w + y-h, else the reference IS the text's top-left).
+    // The client's three label entry points: raw CSV, List (`createStringLabelList`, adjustFontSize -5), and
+    // the boxed FixWidth/FixSize paths (adjustFontSize -5 + auto-fit, align inside the row box). `align` is
+    // the 3x3 enum; placement uses `uicommon::anchorFor(align)` at the reference point / box anchor.
+    enum class LabelBoxFit
+    {
+        None,    // point/alignment path
+        Width,   // createStringLabelListWithFixWidthSize (autoScaleMaxLine one pass)
+        Height,  // createStringLabelListWithFixSize (autoScaleMaxHeight wrapped step-down)
+    };
     struct LabelSpec
     {
-        float ax         = 0.0f;   // reference point within the row, as a fraction of its w/h ...
-        float ay         = 0.0f;   // ... in LAYOUT space (top-left origin, y increasing DOWNWARD)
-        int align        = 0;      // the client's alignment enum; 0/outside 2..9 = no shift
-        bool hasFontSize = false;  // the client passes an explicit point size for some rows and
-        int pointSize    = 0;      // reads the layout's own for others (`label_ver` is code 18, csv 20)
-        bool hasColor    = false;
+        float ax           = 0.0f;               // reference point within the row, as a fraction of its w/h ...
+        float ay           = 0.0f;               // ... in LAYOUT space (top-left origin, y increasing DOWNWARD)
+        int align          = 0;                  // the client's alignment enum; 0/outside 2..9 = left-top
+        bool hasFontSize   = false;              // the client passes an explicit point size for some rows and
+        int pointSize      = 0;                  // reads the layout's own for others (`label_ver` is code 18, csv 20)
+        LabelBoxFit boxFit = LabelBoxFit::None;  // boxed FixWidth/FixSize path: row rect = box, align inside
+        bool hasColor      = false;
         int r = 0, g = 0, b = 0;
         bool hasShadow = false;  // the client draws a second, offset copy (its `shadowFlg` param)
         int shx = 0, shy = 0;    // shadow offset, layout space (y-down)
@@ -309,6 +320,10 @@ struct UiLayoutConfig
     // sub-header's derived translation (`makeTitleInfoUi`: `row.y - sub_header_back_btn.y + 13`), is logged
     // every run so a shifted row is never read as a reading, and is float because `Row::x/y/w/h` are.
     std::map<std::string, float> rowYOffset;
+    // A GLOBAL layout-space Y delta added to EVERY row of this screen, AFTER the section anchor offset:
+    // the client's `UnitMenuScene::setLayout` 0x26aaa6c positions the whole menu relative to the clicked
+    // card's bottom (`row.y + cardBottomY`), not the root. Default 0 = every other screen unaffected.
+    float layoutYOffset = 0.0f;
     // Pressable controls (bottom bar, command wheel).
     std::vector<ButtonSpec> buttons;
     // The state manifest: the screen's declared rows/properties/controllers. Applied at load (each controller
@@ -317,12 +332,19 @@ struct UiLayoutConfig
     UiStateManifest state;
 };
 
-class UiScene : public ax::Node
+class UiScene : public ax::Node, public UiTouchTarget
 {
 public:
     bool init() override;
+    ~UiScene() override;
+    void onEnter() override;
+    void onExit() override;
     static UiScene* create();                              // the EarlyBird default
     static UiScene* create(const UiLayoutConfig& config);  // any shipped screen
+    // The EarlyBird default's CONFIG, exposed so a fixture can derive from it (one offset row, no path copy).
+    static UiLayoutConfig defaultConfig();
+    // The layout frame every row/touch coordinate is expressed against: root = the design height (`_cfg.designH`).
+    layout::LayoutFrame frame() const { return layout::LayoutFrame::root(_cfg.designH); }
     bool activate(const std::string& nodeName);
     // The first node built for a layout row, or nullptr. Needed where the client REPLACES a row's
     // content rather than adding beside it -- the title's SS5 animations take over `ffbe_logo` and
@@ -335,11 +357,10 @@ public:
     // a gesture layer calls `cancelTouch` when a swipe crosses its threshold.
     void releaseTouch();
     void cancelTouch();
-    // The pointer MOVE phase and the position-aware UP. The listener routes every move here, and both it and
-    // `PROBE_SWIPE` end a press through `handlePointerUp`, so the gesture decision (fire/cancel/swipe) has one
-    // home, as `releaseTouch` is the one trigger site. `elapsedMs < 0` = measure wall time in this call.
-    void handlePointerMove(float designX, float designY);
-    void handlePointerUp(float designX, float designY, float elapsedMs = -1.0f);
+    // The pointer MOVE phase and position-aware UP, in LAYOUT space (top-left, y-down); `releaseTouch` is the one
+    // trigger site. `elapsedMs < 0` = measure wall time.
+    void handlePointerMove(layout::LayoutPoint p);
+    void handlePointerUp(layout::LayoutPoint p, float elapsedMs = -1.0f);
     // Show the `cfg.deferred` rows built hidden - the host's stand-in for the client's
     // `TitleScene::setLayout()`, which is only reached once the logo fade completes.
     void revealDeferred();
@@ -361,9 +382,12 @@ public:
     // that has already been built can be re-pointed at new values without being rebuilt.
     bool setRowText(const std::string& rowName, const std::string& text);
     /** A CODE-BUILT text row, the client's `LayoutUtils::createStringLabelList`: the payoff rows' captions and
-     *  values are created at runtime, not laid out. Position is a design-space TOP-LEFT; the label joins `setRowText`.
+     *  values are created at runtime, not laid out. Position is a LAYOUT-space TOP-LEFT; the label joins `setRowText`.
      */
-    ax::Label* addTextRow(const std::string& rowName, const std::string& text, float x, float yTop, float fontSize);
+    ax::Label* addTextRow(const std::string& rowName,
+                          const std::string& text,
+                          layout::LayoutPoint topLeft,
+                          float fontSize);
     // Re-fill a GAUGE row (0..1 of its box) at runtime. Same "live" purpose as `setRowText`: the client recomputes
     // both gauges on every header refresh from the player's state, not once at build.
     bool setRowFill(const std::string& rowName, float fraction);
@@ -393,6 +417,15 @@ public:
     // Take this screen out of the touch walk without removing the node. The client's scene change leaves the
     // screen below out of the handler chain entirely, so a stacked host must stop the one underneath.
     void setInputEnabled(bool on) { _inputEnabled = on; }
+    // Move this screen's pointer handling onto the shared input surface: one listener owns the gesture, and
+    // slot-ordered hit-testing calls this UiScene's own row walk. Direct modes (not under a slot) register a
+    // direct target with this priority (host bridge; higher wins).
+    void useInputSurface(UiInputSurface* surface, int priority = 0);
+    // `UiTouchTarget`: the surface's phases map directly onto the existing row-walk API.
+    bool touchDown(const ax::Vec2& local) override;
+    void touchMove(const ax::Vec2& local) override;
+    void touchUp(const ax::Vec2& local) override;
+    void touchCancel() override;
 
     // The button press cue: `GameScene::playOkSe(bool)` 0x1e7c5c8 -> `LapisSoundPlayer::playOk`, whose press
     // path resolves to the System bank's cue 0 (`se_system_common_ok_1`) / cue 1 (`_no_1`) for a back. Empty =
@@ -405,35 +438,31 @@ public:
     // intercepts the footer's Home row (the hot-compare trigger) and passes every other
     // row through to the screen's own handler.
     const std::function<void(const std::string&)>& activateHandler() const { return _cfg.onActivate; }
-    // The touch walk itself, in DESIGN space, shared by the listener and by the `PROBE_TOUCH` probe so the
-    // decision can be exercised without a window.  Returns the row that took the touch, or "" if none did.
-    // Only a row that CONSUMES the touch may swallow it - see the body.
-    std::string handleTouchAt(float designX, float designY);
-    // `layoutRect` (below): the row's design-space rect, bottom-left origin, y = BOTTOM edge, recorded even
-    // when unresolved. `moveRows`: MoveBy(0.1 s, (∓screenWidth,0)) per row, no easing, as the client does
-    // (0x1b42f30/0x1b4344c) -- only EIGHT layers slide (0xf/0x10, 0x1a-0x1c, 0x17-0x19).
+    // The touch walk, in LAYOUT space (top-left, y-down), shared by the listener and `PROBE_TOUCH`. Returns the
+    // row that took the touch, or "" if none. Only a CONSUMING row swallows.
+    std::string handleTouchAt(layout::LayoutPoint p);
+    // `moveRows`: MoveBy(0.1 s, (∓screenWidth,0)) per row, no easing, as the client does (0x1b42f30/0x1b4344c)
+    // -- only EIGHT layers slide (0xf/0x10, 0x1a-0x1c, 0x17-0x19).
     void moveRows(const std::vector<std::string>& names, float dx, float seconds);
 
-    /**
-     * Set a row's position outright, no animation -- the counterpart of `moveRows` for placing a set at a known
-     * spot (e.g. restoring the resting position).
-     */
-    void setRowsPosition(const std::vector<std::string>& names, float x, float y);
+    // Row geometry queries, in LAYOUT space: `rowOrigin` = top-left after `rowYOffset`; `rowExplicitSize` =
+    // nullopt if missing or a sentinel axis (w<0||h<0); `resolveRowRect` fills a sentinel axis from `drawn`.
+    std::optional<layout::LayoutPoint> rowOrigin(const std::string& rowName) const;
+    std::optional<layout::LayoutSize> rowExplicitSize(const std::string& rowName) const;
+    std::optional<layout::LayoutRect> resolveRowRect(const std::string& rowName, layout::LayoutSize drawn) const;
 
     // Every row name the screen's PANEL GROUPS occupy -- each group's tile rows (`members[].panelRow`) plus
     // its `templateRows`. A slide must move the whole panel (one `GameLayer`, `0xf`): a hand-copied list
     // omitted `unit_thum` and the gauges, so the group is the single source of truth for its own rows.
     std::vector<std::string> panelRows() const;
 
-    bool layoutRect(const std::string& rowName, ax::Rect& out) const;
     // Re-point a button's NORMAL frame while it stays a button (the client's stateful controls do this:
     // `updateSortFilterButton` 0x22798c8 swaps `button_mini1` <-> `button_mini_red1`). The pressed pair from
     // `cfg.buttons` is untouched, and a press-release then restores the NEW normal, not the built one.
     void setButtonFrame(const std::string& rowName, const std::string& frame);
-    // Register a NON-layout touch target: the home unit dots, carried on `EdgeAnime` nodes (`setTouchArea`
-    // tags 23..27, `setUnitDot` 0x1e54ec8) rather than rows. `rect` is the `layoutRect` convention; appended
-    // to the walk (later = on top) and dispatched to `cfg.onActivate` like a touch box.
-    void addTouchTarget(const std::string& name, const ax::Rect& rect);
+    // Register a NON-layout touch target (home unit dots on `EdgeAnime` nodes). `rect` is LAYOUT-space; appended
+    // to the walk (later = on top), dispatched to `cfg.onActivate`.
+    void addTouchTarget(const std::string& name, layout::LayoutRect rect);
     // A code-built pressed graphic (the vortex tile's `commonR_btnSquare-on.png`, `setIconTapSprite` 0x21e7360;
     // its CSV frame is empty, so the `<X>_touch_effect` convention cannot bind it).
     void setPressSprite(const std::string& rowName, ax::Node* node);
@@ -442,7 +471,7 @@ public:
      *  and the tap registration -- COMMON UI, so a page names its buttons and never wires pointer handling. `caps` is
      *  the nine-slice's (left, top, right, bottom); empty = 1 px. Dispatch by `name` through `setOnActivate`. */
     ax::Node* addAtlasButton(const std::string& name,
-                             const ax::Rect& rect,
+                             layout::LayoutRect rect,
                              const std::string& normalFrame,
                              const std::string& pressedFrame,
                              const std::string& caption,
@@ -467,8 +496,8 @@ private:
     // is on a defined one rather than in an undefined state.
     std::map<std::string, std::string> _controllerPage;
     UiLayoutConfig _cfg;
-    // Design-space hit boxes in build order (later nodes render on top); tested in reverse.
-    std::vector<std::pair<std::string, ax::Rect>> _hit;
+    // Layout-space hit boxes in build order (later nodes render on top); tested in reverse.
+    std::vector<std::pair<std::string, layout::LayoutRect>> _hit;
     // Every node built for a row name (a row can be instantiated many times by a PanelGroup).
     std::map<std::string, std::vector<ax::Node*>> _byName;
     // The same nodes, keyed so ONE panel member can be updated mid-battle -- the six
@@ -477,8 +506,8 @@ private:
     std::map<std::string, std::map<std::string, ax::Sprite*>> _panelBars;
     // The dim overlay per panel -- `battle_unit_off.png` at the tile's own point, opacity 180.
     std::map<std::string, ax::Sprite*> _panelMasks;
-    // Design-space rect per row name (bottom-left origin, y = bottom edge).
-    std::map<std::string, ax::Rect> _rects;
+    // Layout-space rect per row name (top-left origin, y-down); `rowYOffset` already folded into y.
+    std::map<std::string, layout::LayoutRect> _rects;
     struct ButtonState
     {
         ax::Sprite* sprite = nullptr;
@@ -497,16 +526,15 @@ private:
     // The DOWN phase's other hold -- a control with no press graphic (a touch box / checkbox / buy /
     // close). Cleared by `releaseTouch` (fires) or `cancelTouch` (does not).
     std::string _pressedAction;
-    // The gesture state a press carries. The client's layer (`InterfaceLayer` 0x1f16828) keeps one TouchInfo
-    // per touch and classifies on the moved/ended pair; these are what ours reads -- start point, travel, hold
-    // time, in design px and ms (`setMoveRange` 0x1f16ff0, `setSwipeTime` 0x1f17030).
-    ax::Vec2 _downPoint{0.0f, 0.0f};
+    // The gesture state a press carries (`InterfaceLayer` 0x1f16828): start point, travel, hold time, in LAYOUT
+    // px and ms (`setMoveRange` 0x1f16ff0, `setSwipeTime` 0x1f17030).
+    layout::LayoutPoint _downPoint{};
     bool _downActive     = false;
     float _downMaxTravel = 0.0f;
     double _downTimeMs   = 0.0;
-    // The box the DOWN walk actually took (csv rect, section-translated rect or a code-registered target),
-    // kept for the slide-off test in `handlePointerMove` -- `_rects` does not carry `addTouchTarget` boxes.
-    ax::Rect _heldRect;
+    // The box the DOWN walk took (csv/section/code-registered target), in LAYOUT space, for the slide-off test
+    // in `handlePointerMove` -- `_rects` does not carry targets.
+    layout::LayoutRect _heldRect;
     // The `cfg.onPointer` rule's claim for the press that is open (see the callback's doc).
     bool _ruleClaimed = false;
     std::set<std::string> _deferredPending;  // cfg.deferred rows built hidden, not yet revealed
@@ -526,10 +554,14 @@ private:
     // hide and never undo, so `blank` -> a page hid it). `_rowVisIntent`/`_frameHidden` -> `applyRowVisibility`.
     std::map<std::string, bool> _rowVisIntent;
     std::set<std::string> _frameHidden;
-    std::vector<ax::Node*> _deferredNodes;  // their hidden nodes (incl. a label's shadow copy)
-    ax::Sprite* _checkbox = nullptr;        // row 'checkbox_off' -> toggles to 'checkbox_on'
-    ax::Label* _buyLabel  = nullptr;        // row 'buy'          -> toggles its text
-    bool _checkboxOn      = false;
-    bool _bought          = false;
-    bool _inputEnabled    = true;
+    std::vector<ax::Node*> _deferredNodes;          // their hidden nodes (incl. a label's shadow copy)
+    ax::Sprite* _checkbox               = nullptr;  // row 'checkbox_off' -> toggles to 'checkbox_on'
+    ax::Label* _buyLabel                = nullptr;  // row 'buy'          -> toggles its text
+    bool _checkboxOn                    = false;
+    bool _bought                        = false;
+    bool _inputEnabled                  = true;
+    ax::EventListener* _pointerListener = nullptr;
+    UiInputSurface* _inputSurface       = nullptr;
+    bool _inputSurfaceRegistered        = false;
+    int _inputSurfacePriority           = 0;
 };

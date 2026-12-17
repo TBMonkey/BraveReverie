@@ -10,8 +10,8 @@ and none of it is finished.
 | | Where it stands |
 |---|---|
 | Data families | **25 of 39** partly understood · 5 not yet examined · 4 addressed · 5 marked as needing none |
-| Functions engaged | **73** of 3,316 cited by address · 9 ported · 27 decompiled |
-| Content set | **2,752** files described · none distributed |
+| Functions engaged | **73** of 3,458 cited by address · 9 ported · 27 decompiled |
+| Content set | **2,772** files described · none distributed |
 
 These are the project's own figures. "Addressed" means the format is recovered and something
 exercises it, and it covers the project's own analysis as well as game data. "Ported" means the

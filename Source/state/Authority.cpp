@@ -210,11 +210,8 @@ Outcome applyMissionComplete(const std::string& slotDir, const MissionReport& re
     auto cleared = progress != doc.MemberEnd() ? progress->value.FindMember("cleared_missions") : doc.MemberEnd();
     if (progress != doc.MemberEnd() && (cleared == progress->value.MemberEnd() || !cleared->value.IsArray()))
         out.refusals.push_back("no `progress.cleared_missions` array");
-    if (!report.missionId.empty() && cleared != progress->value.MemberEnd() && cleared->value.IsArray())
-        for (const auto& m : cleared->value.GetArray())
-            if (m.IsString() && report.missionId == m.GetString())
-                ;  // an already-cleared mission is not an error: the clear is a set and the GAINS still pay
-                   // (the synthetic server's own rule: its first-clear gate covers the lapis challenges only)
+    // An already-cleared mission is not an error: the clear is a set and the GAINS still pay; `alreadyCleared`
+    // below skips the duplicate append (the server's first-clear gate covers the lapis challenges only).
 
     auto currencies = doc.FindMember("currencies");
     if (currencies == doc.MemberEnd() || !currencies->value.IsObject() ||

@@ -8,6 +8,7 @@
 #include "results/BattleResultForm.h"
 #include "results/BattleResultModel.h"
 
+#include <memory>
 #include <string>
 
 namespace result
@@ -18,6 +19,7 @@ class Flow
 {
 public:
     Flow();
+    ~Flow();
 
     /** A form by key; unknown keys are REPORTED and leave the default in place. */
     void setForm(const std::string& key);
@@ -39,12 +41,17 @@ public:
     /** The next page in the form's list, honouring the two gates. Null ends the sequence (the exit). */
     Page* advance();
 
+    /** Owned variants for the live router path: previous pages stay alive until the router tears them down. */
+    std::unique_ptr<Page> startOwned();
+    std::unique_ptr<Page> advanceOwned();
+
     const char* currentPageName() const;
 
 private:
     const Form* _form = nullptr;
     Model _model;
-    Page* _page         = nullptr;
-    std::size_t _cursor = 0;
+    std::unique_ptr<Page> _page;  // probe-owned current page; null on the router-owned live path
+    std::string _currentName = "(none)";
+    std::size_t _cursor      = 0;
 };
 }  // namespace result

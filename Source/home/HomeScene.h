@@ -13,8 +13,10 @@
 #include <map>
 #include <string>
 
-/** Build the home hub. Returns null only if the outer layout could not be opened. */
-UiScene* makeHomeUi();
+class UiSlotHost;
+
+/** Build the home hub into the rack (main page slot 3; shared header/footer on UiChrome). */
+UiScene* makeHomeUi(UiSlotHost& host);
 
 /** The vortex tile's touch-target name (the row is an empty anchor; the hit box and press sprite are code). */
 extern const char* const kHomeVortexTileHit;

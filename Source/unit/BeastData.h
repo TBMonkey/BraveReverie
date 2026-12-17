@@ -20,6 +20,7 @@ struct BeastItem
     int boardId   = 0;          // `7h6SJfAH` (F_BEAST_MST join)
     int dispOrder = 0;          // `Z0EN6jSh`
     std::string nameJp;
+    std::string thumImage;  // `BeastStatusMst::getThumImage()` +0xe0, wire token `79YMZxpD`
     // Parsed int stores: CSV position k is getter index k+1 (setter bases +0x54/+0x74, getters
     // +0x50/+4*idx and +0x70+4*idx -- the beast arrays are ints, not shorts).
     std::array<int, 8> elemResistArr{};

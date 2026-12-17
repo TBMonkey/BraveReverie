@@ -10,6 +10,9 @@
 #include "SharedChrome.h"
 #include "UiScene.h"
 #include "UiScreenRouter.h"
+#include "core/UiChrome.h"
+#include "core/UiInputSurface.h"
+#include "core/UiPlacement.h"  // layout:: value types (the scroll gesture conversion)
 #include "UiScrollList.h"
 #include "party/PartyPrepScene.h"
 #include "party/PrepUi.h"
@@ -136,12 +139,6 @@ std::vector<Row> readLayout(const std::string& path)
         out.push_back(r);
     }
     return out;
-}
-
-// The CSV's y is TOP-DOWN and the client's loader flips it. Do that once, here, so no caller re-derives it.
-float topDown(const Row& r, float canvasH)
-{
-    return canvasH - r.y - r.h;
 }
 
 const Row* find(const std::vector<Row>& rows, const std::string& name)
@@ -328,9 +325,11 @@ ax::Sprite* addSectionLine(UiSlotHost& host, const ax::Vec2& win, bool top)
     const ax::Size fs = line->getContentSize();
     if (fs.width <= 0 || fs.height <= 0)
         return nullptr;
-    line->setAnchorPoint({0.0f, 0.0f});
     line->setScale(win.x / fs.width, 34.0f / fs.height);
-    line->setPosition({0.0f, top ? win.y - 34.0f : 36.0f});
+    // Hand-authored chrome on slot 104, in LAYOUT space: the top line's box is layout y 0..34 (its (0,0)
+    // anchor on the bottom edge); the footer line's old scene y=36 is layout y = win.y - 36.
+    const auto bottomEdge = top ? 34.0f : win.y - 36.0f;
+    layout::placeNodeAnchor(line, layout::LayoutFrame::root(win.y), {0.0f, bottomEdge}, {0.0f, 0.0f});
     line->setFlippedX(!top);
     line->setFlippedY(!top);
     host.slot(104)->addChild(line, 200);
@@ -350,11 +349,12 @@ struct GateScreen : UiScreen
 {
     std::function<void()> onExit;
     std::function<void()> onEnterChamber;
-    UiScene* ui         = nullptr;  // the gate content (tabs, banner, right buttons)
-    UiScene* sub        = nullptr;  // the legacy rectangle Back + green plate (`makeLegacySubHeader`)
-    ax::Sprite* topLine = nullptr;  // the header section line, slid with the top bar
-    int tab             = 0;        // the client's initial tab: Event (the strip's visual slot 0)
-    ax::Vec2 bannerHome{};          // the area banner's layout positions for the tab list slide
+    UiScene* ui            = nullptr;  // the gate content (tabs, banner, right buttons)
+    UiScene* sub           = nullptr;  // the legacy rectangle Back + green plate (`makeLegacySubHeader`)
+    ax::Sprite* topLine    = nullptr;  // the header section line, slid with the top bar
+    ax::Sprite* bottomLine = nullptr;
+    int tab                = 0;  // the client's initial tab: Event (the strip's visual slot 0)
+    ax::Vec2 bannerHome{};       // the area banner's layout positions for the tab list slide
     ax::Vec2 bannerLineHome{};
     bool bannerHomeSet = false;
 
@@ -483,10 +483,10 @@ struct GateScreen : UiScreen
             });
         }
 
-        // The area banner is ONE row and its art is the area's own (`SpDungeonCondMst+0xa0`, token 4yT7FUqj):
-        // area 899 = `spd_bn_top_00003.png`. The banner includes its title, so no label is drawn over it.
-        topLine = addSectionLine(host, win, true);
-        addSectionLine(host, win, false);
+        // Area banner art (`SpDungeonCondMst+0xa0`, token 4yT7FUqj): area 899 = `spd_bn_top_00003.png`, with its
+        // title; the shared bar slides out on the outer route (GateScene::onSceneVisible 0x2199648).
+        topLine    = addSectionLine(host, win, true);
+        bottomLine = addSectionLine(host, win, false);
         ui->setRowFrame("gate_banner", std::string(kAreaPack) + "spd_bn_top_00003.png");
         // `home_icon` is the Exchange (moogle) button in code 0x2196468; the CSV's `home_icon1.png` is a leftover.
         ui->setRowFrame("home_icon", "moogleking_icon1.png");
@@ -495,9 +495,8 @@ struct GateScreen : UiScreen
         // Every tappable row is code-registered: the layout has no `_touch_` names in this bundle, so the walk
         // would otherwise treat the art as inert and let a tap fall through to nothing.
         const auto hit = [this](const char* row) {
-            ax::Rect r;
-            if (ui->layoutRect(row, r))
-                ui->addTouchTarget(row, r);
+            if (const auto rect = ui->resolveRowRect(row, {}))
+                ui->addTouchTarget(row, *rect);
             else
                 printf("VORTEX: gate row '%s' has no rect - not tappable\n", row);
         };
@@ -605,7 +604,12 @@ struct GateScreen : UiScreen
             sub->removeFromParent();
             sub = nullptr;
         }
-        topLine = nullptr;
+        if (topLine != nullptr)
+            topLine->removeFromParent();
+        if (bottomLine != nullptr)
+            bottomLine->removeFromParent();
+        topLine    = nullptr;
+        bottomLine = nullptr;
         host.slot(1)->removeAllChildren();
         host.slot(UiSlotHost::kSubHeaderSlot)->removeAllChildren();
     }
@@ -616,9 +620,11 @@ struct GateScreen : UiScreen
         const auto tap = [x, y](UiScene* s) {
             if (s == nullptr)
                 return;
-            const std::string took = s->handleTouchAt(x, y);
+            // The probe's point is scene space (y-up): convert once at this scene's own boundary.
+            const auto p           = layout::fromScenePoint({x, y}, s->frame());
+            const std::string took = s->handleTouchAt(p);
             printf("VORTEX_TOUCH: (%.0f,%.0f) -> %s\n", x, y, took.empty() ? "(nothing consumed it)" : took.c_str());
-            s->handlePointerUp(x, y);
+            s->handlePointerUp(p);
         };
         tap(ui);
         tap(sub);
@@ -641,10 +647,10 @@ struct ChamberListScreen : UiScreen
     ax::Node* listLayer   = nullptr;
     UiScrollList list;  // the shared `ScrlLayer`/`ScrlObjectList`/`ScrollBar` port: one scroll implementation
     bool inputEnabled = true;
-    ax::Rect homeRect, modeRect;
+    layout::LayoutRect homeRect, modeRect;
     int missionIndex = -1;
     int pressIndex   = -1;  // the row the current press started on (-1 = none)
-    ax::Vec2 pressAt{};
+    layout::LayoutPoint pressAt{};
     ax::Node* missionNode    = nullptr;
     ax::Sprite* missionPress = nullptr;
 
@@ -673,9 +679,8 @@ struct ChamberListScreen : UiScreen
     void build(UiSlotHost& host) override
     {
         loadOnce();
-        // This screen owns slot 1 (its ground), 100 (sub-header) and 104 (shared header); a change clears only
-        // 2..99, so it clears them itself or a second build stacks a second copy.
-        for (int s : {1, 100, 104, 106})
+        // The shared header/footer live on the rack's chrome singleton (104/106).
+        for (int s : {1, 100})
             host.slot(s)->removeAllChildren();
         chromeLayer = host.slot(UiSlotHost::kSubHeaderSlot);
         listLayer   = host.slot(11);
@@ -685,9 +690,9 @@ struct ChamberListScreen : UiScreen
             host.slot(0)->addChild(rect({0, 0}, win, ax::Color(0.08f, 0.10f, 0.18f, 1.0f)));
         // The top bar: `GateDungeonScene::onSceneVisible` 0x219f4e0 puts the shared header back and slides it
         // in, so the old sub-header moves DOWN to its authored y=151; its own `sub_header*` rows are hidden.
-        header = makeSharedTopBar("VORTEX_HEADER");
-        if (header != nullptr)
-            host.slot(104)->addChild(header);
+        header = host.chrome().ensureHeader();
+        host.chrome().slideInHeader();
+        host.chrome().slideOutFooter();
 
         // The legacy sub-header at its authored y=151: the same rectangle Back + green plate as the gate, and
         // `makeLegacySubHeader` supplies the held frame and the frame-sized baked "Back".
@@ -704,7 +709,7 @@ struct ChamberListScreen : UiScreen
 
         // The sub-header's right-hand pair from `layout_gateDungeon`: the mode switch (The Indignant) and Home.
         // The sheet is the advent list, so the switch uses the advent art, not the world-map one.
-        const auto placeIcon = [&host, &win, this](const char* row, const char* frame, ax::Rect& out) {
+        const auto placeIcon = [&host, this](const char* row, const char* frame, layout::LayoutRect& out) {
             const Row* r = find(dungeonScene, row);
             if (r == nullptr)
                 return;
@@ -716,10 +721,11 @@ struct ChamberListScreen : UiScreen
                            {{"logical", frame}, {"kind", "sprite_frame"}, {"row", row}});
                 return;
             }
-            icon->setAnchorPoint({0.0f, 0.0f});
-            icon->setPosition({r->x, win.y - r->y - r->h});
+            // Hand-authored chrome on the sub-header slot: the CSV row IS a layout rect (top-left, y-down);
+            // anchor the icon's bottom-left at the rect's bottom edge -- one boundary, no hand flip.
+            layout::placeNodeAnchor(icon, layout::LayoutFrame::root(probeResH()), {r->x, r->y + r->h}, {0.0f, 0.0f});
             host.slot(UiSlotHost::kSubHeaderSlot)->addChild(icon);
-            out = ax::Rect(r->x, win.y - r->y - r->h, r->w, r->h);
+            out = layout::LayoutRect{r->x, r->y, r->w, r->h};
         };
         placeIcon("world_icon", "advent_icon1_1.png", modeRect);
         placeIcon("home_icon", "home_icon1.png", homeRect);
@@ -740,19 +746,18 @@ struct ChamberListScreen : UiScreen
         const float barW     = barRow ? barRow->w : 14.0f;
         const float barH     = barRow ? barRow->h : clipH;
         const float topInset = firstRow ? std::max(0.0f, firstRow->y - clipY) : 15.0f;
-        // A layout CSV row is a TOP-LEFT rect; the scroller, like the layout screens, works bottom-left.
+        // A layout CSV row is a TOP-LEFT rect; the scroller's Spec is layout-space too (top-left, y-down).
         UiScrollList::Spec spec;
-        spec.clip      = ax::Rect(clipX, win.y - clipY - clipH, clipW, clipH);
-        spec.bar       = ax::Rect(barX, win.y - barY - barH, barW, barH);
+        spec.frame     = layout::LayoutFrame::root(probeResH());
+        spec.clip      = layout::LayoutRect{clipX, clipY, clipW, clipH};
+        spec.bar       = layout::LayoutRect{barX, barY, barW, barH};
         spec.rowHeight = rowH;
         spec.topInset  = topInset;
         spec.barArtDir = kWindowDir;
         list.init(listLayer, spec);
         for (int i = 0; i < static_cast<int>(rows.size()); ++i)
         {
-            auto* node = ax::Node::create();
-            // The scroller's content origin is the clip's TOP edge: row i's BOTTOM is -(inset + (i+1)*pitch).
-            node->setPosition({0, -(topInset + static_cast<float>(i + 1) * rowH)});
+            auto* node               = ax::Node::create();
             const std::string banner = (rows[i].banner.empty() || rows[i].banner == "spd_bn_dummy.png")
                                            ? res::path(kDummyBanner)
                                            : std::string(kAreaPack) + rows[i].banner;
@@ -811,7 +816,9 @@ struct ChamberListScreen : UiScreen
                     node->addChild(chain, 2);
                 }
             }
-            list.content()->addChild(node);
+            // Row i's top lands on layout y = inset + i×pitch inside the content's top-origin frame
+            // (placeContentNode: the scroller's own placement boundary).
+            list.placeContentNode(node, {0.0f, topInset + static_cast<float>(i) * rowH}, {clipW, rowH}, {0.0f, 0.0f});
         }
         list.setRows(static_cast<int>(rows.size()));
         printf("VORTEX: list clip %.0fx%.0f at (%.0f,%.0f), pitch %.0f, %zu rows, max scroll %.0f, bar x=%.0f\n", clipW,
@@ -829,18 +836,20 @@ struct ChamberListScreen : UiScreen
 
     bool isDragging() const { return list.isDragging(); }
 
-    bool startDrag(const ax::Vec2& p)
+    bool startDrag(layout::LayoutPoint p)
     {
         if (!inputEnabled || !list.startDrag(p))
             return false;
         pressIndex = list.rowAt(p);
         pressAt    = p;
         setMissionPressed(pressIndex == missionIndex);
-        printf("VORTEX_SCROLL: start (%.0f,%.0f) row=%d, max=%.0f\n", p.x, p.y, pressIndex, list.maxScroll());
+        // The log keeps the SCENE point the caller handed in -- the probe's own coordinates.
+        const ax::Vec2 sp = layout::toScenePoint(p, layout::LayoutFrame::root(probeResH()));
+        printf("VORTEX_SCROLL: start (%.0f,%.0f) row=%d, max=%.0f\n", sp.x, sp.y, pressIndex, list.maxScroll());
         return true;
     }
 
-    void dragTo(const ax::Vec2& p)
+    void dragTo(layout::LayoutPoint p)
     {
         list.dragTo(p);
         // `ScrlLayer::isScrl`'s button-vs-scroll split: past the deadzone the press is a scroll, not a tap.
@@ -848,7 +857,7 @@ struct ChamberListScreen : UiScreen
             setMissionPressed(false);
     }
 
-    bool endDrag(const ax::Vec2& p)
+    bool endDrag(layout::LayoutPoint p)
     {
         const bool tap = list.endDrag(p);
         setMissionPressed(false);
@@ -871,19 +880,21 @@ struct ChamberListScreen : UiScreen
     }
 
     // A tap is a press that never left the deadzone and began on the one opened row.
-    bool tapMission(const ax::Vec2& p) const
+    bool tapMission(const layout::LayoutPoint& p) const
     {
         return pressIndex == missionIndex && std::fabs(p.x - pressAt.x) <= 10.0f && std::fabs(p.y - pressAt.y) <= 10.0f;
     }
 
-    bool hitHome(const ax::Vec2& p) const { return homeRect.containsPoint(p); }
-    bool hitMode(const ax::Vec2& p) const { return modeRect.containsPoint(p); }
+    bool hitHome(const layout::LayoutPoint& p) const { return homeRect.contains(p); }
+    bool hitMode(const layout::LayoutPoint& p) const { return modeRect.contains(p); }
     // The probe taps the legacy sub-header's Back; the live pointer listener is the UiScene's own.
     void touchAt(float x, float y)
     {
         if (!inputEnabled)
             return;
-        const ax::Vec2 p(x, y);
+        // The probe's point is scene space (y-up); every screen in this chain is authored at
+        // designH = probeResH(), so ONE root-frame conversion serves the list and the sub-header alike.
+        const auto p = layout::fromScenePoint({x, y}, layout::LayoutFrame::root(probeResH()));
         if (startDrag(p))
         {
             const bool tap = tapMission(p);
@@ -904,9 +915,9 @@ struct ChamberListScreen : UiScreen
         }
         if (sub != nullptr)
         {
-            const std::string took = sub->handleTouchAt(x, y);
+            const std::string took = sub->handleTouchAt(p);
             printf("VORTEX_TOUCH: (%.0f,%.0f) -> %s\n", x, y, took.empty() ? "(nothing consumed it)" : took.c_str());
-            sub->handlePointerUp(x, y);
+            sub->handlePointerUp(p);
             fflush(stdout);
         }
     }
@@ -991,7 +1002,7 @@ struct ChamberListScreen : UiScreen
         listLayer   = nullptr;
         list        = UiScrollList{};
         pressIndex  = -1;
-        for (int s : {1, 100, 104, 106})
+        for (int s : {1, 100})
             host.slot(s)->removeAllChildren();
     }
 };
@@ -1023,7 +1034,7 @@ struct MissionScreen : UiScreen
     void build(UiSlotHost& host) override
     {
         loadOnce();
-        for (int s : {1, 100, 104, 106})
+        for (int s : {1, 100})
             host.slot(s)->removeAllChildren();
         quests.clear();
         host.setOrigin({0.0f, 0.0f});
@@ -1031,11 +1042,10 @@ struct MissionScreen : UiScreen
         if (!addCommonBg(host, win))
             host.slot(0)->addChild(rect({0, 0}, win, ax::Color(0.08f, 0.10f, 0.18f, 1.0f)));
 
-        header = makeSharedTopBar("VORTEX_MISSION_HEADER");
-        if (header != nullptr)
-            host.slot(104)->addChild(header);
-        if (auto* footer = makeSharedFooter("VORTEX_MISSION_FOOTER"))
-            host.slot(106)->addChild(footer);
+        header = host.chrome().ensureHeader();
+        host.chrome().slideInHeader();
+        host.chrome().ensureFooter();
+        host.chrome().slideInFooter();
 
         // The plate is the layout's own GREEN `pagetitlebg.png`: `GateMissionScene::onSceneVisible` 0x21a45b4
         // never calls `setSubHeaderUiBg` (0x21ac4dc has no caller), so the red `advent_pagetitle.png` swap is out.
@@ -1048,7 +1058,7 @@ struct MissionScreen : UiScreen
                     onBack();
             });
         }
-        const auto icon = [&host, &win](const char* frame, float x, float y, float w, float h) {
+        const auto icon = [&host](const char* frame, layout::LayoutRect box) {
             auto* sprite = ax::Sprite::createWithSpriteFrameName(frame);
             if (sprite == nullptr)
             {
@@ -1057,12 +1067,12 @@ struct MissionScreen : UiScreen
                            {{"logical", frame}, {"kind", "sprite_frame"}});
                 return;
             }
-            sprite->setAnchorPoint({0.0f, 0.0f});
-            sprite->setPosition({x, win.y - y - h});
+            // Hand-authored chrome: the box is LAYOUT space; anchor bottom-left at its bottom edge.
+            layout::placeNodeAnchor(sprite, layout::LayoutFrame::root(probeResH()), box.bottomLeft(), {0.0f, 0.0f});
             host.slot(UiSlotHost::kSubHeaderSlot)->addChild(sprite);
         };
-        icon("worldmap_icon1.png", 424.0f, 150.0f, 104.0f, 104.0f);
-        icon("home_icon1.png", 536.0f, 150.0f, 104.0f, 104.0f);
+        icon("worldmap_icon1.png", layout::LayoutRect{424.0f, 150.0f, 104.0f, 104.0f});
+        icon("home_icon1.png", layout::LayoutRect{536.0f, 150.0f, 104.0f, 104.0f});
 
         UiLayoutConfig cfg;
         cfg.tag       = "VORTEX_MISSION_ROW";
@@ -1125,12 +1135,11 @@ struct MissionScreen : UiScreen
                 if (row == "mission_row" && onNext)
                     onNext(std::atoi(id.c_str()));
             });
-            ax::Rect rowRect;
-            if (quest->layoutRect("list_frame", rowRect))
-                quest->addTouchTarget("mission_row", rowRect);
+            if (const auto rowRect = quest->resolveRowRect("list_frame", {}))
+                quest->addTouchTarget("mission_row", *rowRect);
             // The difficulty is a CODE-built pair: `quest_level.png` at the label row's origin, scaled to the
             // row's height (68x30 here), and the text 4 px to its right (x = icon width + 4).
-            if (ax::Rect dr; quest->layoutRect("label_require_item", dr))
+            if (const auto dr = quest->resolveRowRect("label_require_item", {}))
             {
                 auto* icon = ax::Sprite::createWithSpriteFrameName("quest_level.png");
                 if (icon != nullptr)
@@ -1143,11 +1152,11 @@ struct MissionScreen : UiScreen
                     if (auto* l = dynamic_cast<ax::Label*>(labelNode))
                     {
                         const float fs = l->getContentSize().height * ClientText::designScale();
-                        icon->setPosition({dr.origin.x, l->getPositionY() + fs * 0.5f});
-                        l->setPositionX(dr.origin.x + w + 4.0f);
+                        icon->setPosition({dr->x, l->getPositionY() + fs * 0.5f});
+                        l->setPositionX(dr->x + w + 4.0f);
                     }
                     else
-                        icon->setPosition({dr.origin.x, dr.origin.y + dr.size.height * 0.5f});
+                        layout::placeNodeAnchor(icon, quest->frame(), {dr->x, dr->center().y}, {0.0f, 0.5f});
                     quest->addChild(icon, 5);  // above the plate: same z would put it under setRowFrame's copy
                 }
                 else if (logx::once("quest_level.png"))
@@ -1183,30 +1192,33 @@ struct MissionScreen : UiScreen
 
     void touchAt(float x, float y)
     {
-        // Each row's scene sits at its own y; the probe's design point is converted to that row's local space.
+        // Each row's scene sits at its own y; the probe's scene point goes through the node transform,
+        // then the one fromScenePoint boundary into layout.
+        const auto root = layout::LayoutFrame::root(probeResH());
         for (auto* q : quests)
         {
             if (q == nullptr)
                 continue;
-            const ax::Vec2 p       = q->convertToNodeSpace({x, y});
-            const std::string took = q->handleTouchAt(p.x, p.y);
+            const auto p           = layout::fromScenePoint(q->convertToNodeSpace({x, y}), root);
+            const std::string took = q->handleTouchAt(p);
             printf("VORTEX_MISSION_TOUCH: (%.0f,%.0f) -> %s\n", x, y,
                    took.empty() ? "(nothing consumed it)" : took.c_str());
-            q->handlePointerUp(p.x, p.y);
+            q->handlePointerUp(p);
             if (!took.empty())
                 return;
         }
         if (sub == nullptr)
             return;
-        const std::string took = sub->handleTouchAt(x, y);
+        const auto sp          = layout::fromScenePoint({x, y}, root);
+        const std::string took = sub->handleTouchAt(sp);
         printf("VORTEX_MISSION_TOUCH: (%.0f,%.0f) -> %s\n", x, y,
                took.empty() ? "(nothing consumed it)" : took.c_str());
-        sub->handlePointerUp(x, y);
+        sub->handlePointerUp(sp);
     }
 
     void teardown(UiSlotHost& host) override
     {
-        for (int s : {1, 100, 104, 106})
+        for (int s : {1, 100})
             host.slot(s)->removeAllChildren();
         sub    = nullptr;
         header = nullptr;
@@ -1250,18 +1262,17 @@ struct ChallengeScreen : UiScreen
     void build(UiSlotHost& host) override
     {
         loadOnce();
-        for (int s : {1, 100, 104, 105, 106})
+        for (int s : {1, 100, 105})
             host.slot(s)->removeAllChildren();
         host.setOrigin({0.0f, 0.0f});
         const ax::Vec2 win = {probeResW(), probeResH()};
         if (!addCommonBg(host, win))
             host.slot(0)->addChild(rect({0, 0}, win, ax::Color(0.08f, 0.10f, 0.18f, 1.0f)));
 
-        header = makeSharedTopBar("VORTEX_CHALLENGE_HEADER");
-        if (header != nullptr)
-            host.slot(104)->addChild(header);
-        if (auto* footer = makeSharedFooter("VORTEX_CHALLENGE_FOOTER"))
-            host.slot(106)->addChild(footer);
+        header = host.chrome().ensureHeader();
+        host.chrome().slideInHeader();
+        host.chrome().ensureFooter();
+        host.chrome().slideInFooter();
 
         sub = makeLegacySubHeader("VORTEX_CHALLENGE_SUB", missionName.c_str(), 0.0f, "locationnamebg.png");
         if (sub != nullptr)
@@ -1349,18 +1360,16 @@ struct ChallengeScreen : UiScreen
                 else if (row == "home_btn" && onHome)
                     onHome();
             });
-            ax::Rect hr;
-            if (panel->layoutRect("home_icon", hr))
-                panel->addTouchTarget("home_btn", hr);
-            ax::Rect nr;
-            if (panel->layoutRect("mission_challenge_btn_next_offset", nr))
+            if (const auto hr = panel->resolveRowRect("home_icon", {}))
+                panel->addTouchTarget("home_btn", *hr);
+            if (const auto nr = panel->resolveRowRect("mission_challenge_btn_next_offset", {}))
             {
                 // setLayout's createStringLabelList: 28 -> adjustFontSize -> 23.
                 auto* nextLabel = label(uiText("TO_NEXT"), 23, ax::Color32(255, 255, 255, 255));
                 if (nextLabel != nullptr)
                 {
-                    nextLabel->setAnchorPoint({0.5f, 0.5f});
-                    nextLabel->setPosition({nr.origin.x + nr.size.width * 0.5f, nr.origin.y + nr.size.height * 0.5f});
+                    // The caption centres on the button's box: anchor (0.5, 0.5) at the layout rect's centre.
+                    layout::placeNodeAnchor(nextLabel, panel->frame(), nr->center(), {0.5f, 0.5f});
                     panel->addChild(nextLabel, 10);
                 }
             }
@@ -1417,44 +1426,38 @@ struct ChallengeScreen : UiScreen
                 {
                     l->setWidth(404.0f / ClientText::designScale());
                     l->setHorizontalAlignment(ax::TextHAlignment::RIGHT);
-                    // The item-name row is 44 high; the client centres the label in the box, not at its top.
-                    ax::Rect lr;
-                    if (rowUi->layoutRect("mission_result_challenge_item_name", lr))
-                    {
-                        l->setAnchorPoint({0.0f, 0.5f});
-                        l->setPositionY(lr.origin.y + lr.size.height * 0.5f);
-                    }
+                    // The item-name row is 44 high; the client centres the label in the box, not at its top:
+                    // anchor (0, 0.5) on the row rect's mid-line (x keeps the built position).
+                    if (const auto lr = rowUi->resolveRowRect("mission_result_challenge_item_name", {}))
+                        layout::placeNodeAnchor(l, rowUi->frame(), {l->getPositionX(), lr->center().y}, {0.0f, 0.5f});
                 }
-            ax::Rect ir;
-            if (rowUi->layoutRect("mission_result_challenge_item_icon", ir))
+            if (const auto ir = rowUi->resolveRowRect("mission_result_challenge_item_icon", {}))
             {
                 // `setRevisedSizeItemIcon`: kind 50 -> `image/icon/icon_lapis.png` over `item_frame_bg.png`,
                 // inside the kind-default `item_frame_6`; `icon_dia` is the 32 px header icon, not this asset.
+                const auto bottom = ir->bottomLeft();
                 if (auto* bg = ax::Sprite::create(std::string(kItemFrameDir) + "item_frame_bg.png"))
                 {
-                    bg->setAnchorPoint({0.0f, 0.0f});
-                    bg->setPosition({ir.origin.x, ir.origin.y});
+                    layout::placeNodeAnchor(bg, rowUi->frame(), bottom, {0.0f, 0.0f});
                     const float bw = bg->getContentSize().width;
                     if (bw > 0.0f)
-                        bg->setScale(ir.size.width / bw);
+                        bg->setScale(ir->w / bw);
                     rowUi->addChild(bg, 4);
                 }
                 if (auto* icon = ax::Sprite::create(std::string(kIconDir) + "icon_lapis.png"))
                 {
-                    icon->setAnchorPoint({0.5f, 0.5f});
-                    icon->setPosition({ir.origin.x + ir.size.width * 0.5f, ir.origin.y + ir.size.height * 0.5f});
+                    layout::placeNodeAnchor(icon, rowUi->frame(), ir->center(), {0.5f, 0.5f});
                     const float iw = icon->getContentSize().width;
                     if (iw > 0.0f)
-                        icon->setScale(ir.size.width / iw);
+                        icon->setScale(ir->w / iw);
                     rowUi->addChild(icon, 5);
                 }
                 if (auto* frame = ax::Sprite::createWithSpriteFrameName("item_frame_6.png"))
                 {
-                    frame->setAnchorPoint({0.0f, 0.0f});
-                    frame->setPosition({ir.origin.x, ir.origin.y});
+                    layout::placeNodeAnchor(frame, rowUi->frame(), bottom, {0.0f, 0.0f});
                     const float fw = frame->getContentSize().width;
                     if (fw > 0.0f)
-                        frame->setScale(ir.size.width / fw);
+                        frame->setScale(ir->w / fw);
                     rowUi->addChild(frame, 6);
                 }
             }
@@ -1468,12 +1471,12 @@ struct ChallengeScreen : UiScreen
                 if (auto* n = panel->firstNode(r))
                     if (auto* l = dynamic_cast<ax::Label*>(n))
                     {
-                        ax::Rect lr;
-                        if (panel->layoutRect(r, lr))
+                        if (const auto lr = panel->resolveRowRect(r, {}))
                         {
-                            l->setWidth(lr.size.width / ClientText::designScale());
-                            l->setAnchorPoint({0.0f, 0.5f});
-                            l->setPositionY(lr.origin.y + lr.size.height * 0.5f);
+                            l->setWidth(lr->w / ClientText::designScale());
+                            // Centred in the row box: anchor (0, 0.5) on the mid-line (x keeps its built place).
+                            layout::placeNodeAnchor(l, panel->frame(), {l->getPositionX(), lr->center().y},
+                                                    {0.0f, 0.5f});
                         }
                         l->setHorizontalAlignment(ax::TextHAlignment::CENTER);
                     }
@@ -1504,27 +1507,31 @@ struct ChallengeScreen : UiScreen
 
     void touchAt(float x, float y)
     {
+        // The panel sits at its own offset; the probe's scene point goes through the node transform,
+        // then the one fromScenePoint boundary into layout.
+        const auto root = layout::LayoutFrame::root(probeResH());
         if (panel != nullptr)
         {
-            const ax::Vec2 p       = panel->convertToNodeSpace({x, y});
-            const std::string took = panel->handleTouchAt(p.x, p.y);
+            const auto p           = layout::fromScenePoint(panel->convertToNodeSpace({x, y}), root);
+            const std::string took = panel->handleTouchAt(p);
             printf("VORTEX_CHALLENGE_TOUCH: (%.0f,%.0f) -> %s\n", x, y,
                    took.empty() ? "(nothing consumed it)" : took.c_str());
-            panel->handlePointerUp(p.x, p.y);
+            panel->handlePointerUp(p);
             if (!took.empty())
                 return;
         }
         if (sub == nullptr)
             return;
-        const std::string took = sub->handleTouchAt(x, y);
+        const auto sp          = layout::fromScenePoint({x, y}, root);
+        const std::string took = sub->handleTouchAt(sp);
         printf("VORTEX_CHALLENGE_TOUCH: (%.0f,%.0f) -> %s\n", x, y,
                took.empty() ? "(nothing consumed it)" : took.c_str());
-        sub->handlePointerUp(x, y);
+        sub->handlePointerUp(sp);
     }
 
     void teardown(UiSlotHost& host) override
     {
-        for (int s : {1, 100, 104, 105, 106})
+        for (int s : {1, 100, 105})
             host.slot(s)->removeAllChildren();
         sub    = nullptr;
         header = nullptr;
@@ -1547,6 +1554,7 @@ ax::Node* makeVortexFlow(std::function<void()> onExit, std::function<void()> onD
         ChallengeScreen challenge;
         SupportSelectScreen support;
         PartyPrepScreen party;
+        UiInputSurface input{this};  // declared before the router so slot onExit runs against a live surface
         UiScreenRouter router{this};
         bool built            = false;
         bool supportFromParty = false;  // the support screen was opened from the party -> its Back returns there
@@ -1589,8 +1597,12 @@ ax::Node* makeVortexFlow(std::function<void()> onExit, std::function<void()> onD
             , support(prep::MissionContext{kMissionId, kMissionPhase, kMissionName})
             , party(prep::MissionContext{kMissionId, kMissionPhase, kMissionName})
         {
-            // The router's defaults ARE the client's scene change (SlotTransition); the gate<->chamber pair keeps
-            // its own per-element choreography below.
+            // The router's defaults are the client's GameScene work-band slide (SlotTransition, no fade); the
+            // gate<->chamber pair keeps its own per-element choreography below.
+            setContentSize({probeResW(), probeResH()});
+            setCascadeOpacityEnabled(true);  // outer-slot fade steps this composite as one child
+            input.attach(&router.host());
+            input.setTouchEnableCallback([this] { return !router.isTransitioning(); });
             gate.onEnterChamber = [this]() { toChamber(); };
             chamber.onBack      = [this]() { toGate(); };
             chamber.onMission   = [this]() { toMission(); };
@@ -1636,7 +1648,7 @@ ax::Node* makeVortexFlow(std::function<void()> onExit, std::function<void()> onD
             chamber.playOut(kSlideDuration);
         }
 
-        // Every screen change from here on is the client's scene change; the router owns the numbers
+        // Every screen change from here on is the client's work-band slide; the router owns the numbers
         // (SlotTransition), so no screen re-implements them.
         void toMission()
         {
@@ -1737,7 +1749,7 @@ ax::Node* makeVortexFlow(std::function<void()> onExit, std::function<void()> onD
                 printf("VORTEX: PROBE_VORTEX_SCREEN=chamber -> the chamber list\n");
             }
             // The instrument for this chain: `PROBE_VORTEX_TOUCH=frame:x,y;frame:x,y` drives the real touch walk
-            // at a design point, exactly as PROBE_TOUCH does on the base screen (down, then up).
+            // at a layout point, exactly as PROBE_TOUCH does on the base screen (down, then up).
             if (probeTouches.empty())
                 if (const char* env = std::getenv("PROBE_VORTEX_TOUCH"))
                 {
@@ -1816,37 +1828,38 @@ ax::Node* makeVortexFlow(std::function<void()> onExit, std::function<void()> onD
             };
             _eventDispatcher->addEventListenerWithSceneGraphPriority(keys, this);
 
-            // Move events carry a zero `getWorldPoint()`; fall back to the screen point with the design y-flip.
-            // The right-hand icons are raw sprites; returning false elsewhere lets the sub-header route Back.
-            const auto worldOf = [this](ax::PointerEvent* e) {
+            // Move events carry a zero `getWorldPoint()`; their screen point is top-left origin = LAYOUT space,
+            // so it passes through. World points: the node transform, then the one fromScenePoint boundary.
+            const auto layoutOf = [this](ax::PointerEvent* e) -> layout::LayoutPoint {
                 const ax::Vec2 w = e->getWorldPoint();
                 if (w.x == 0.0f && w.y == 0.0f)
                 {
                     const ax::Vec2 s = e->getPoint();
-                    return ax::Vec2(s.x, probeResH() - s.y);
+                    return {s.x, s.y};
                 }
-                return w;
+                return layout::fromScenePoint(convertToNodeSpace(w), layout::LayoutFrame::root(probeResH()));
             };
+            // The right-hand icons are raw sprites; returning false elsewhere lets the sub-header route Back.
             auto* ptr          = ax::PointerEventListener::create();
-            ptr->onPointerDown = [this, worldOf](ax::PointerEvent* e) {
+            ptr->onPointerDown = [this, layoutOf](ax::PointerEvent* e) {
                 if (router.current() != &chamber || slide != Slide::None)
                     return false;
-                const ax::Vec2 p = convertToNodeSpace(worldOf(e));
+                const auto p = layoutOf(e);
                 if (chamber.startDrag(p))
                     return true;
                 return chamber.hitHome(p) || chamber.hitMode(p);
             };
-            ptr->onPointerMove = [this, worldOf](ax::PointerEvent* e) {
-                const ax::Vec2 mp = convertToNodeSpace(worldOf(e));
+            ptr->onPointerMove = [this, layoutOf](ax::PointerEvent* e) {
+                const auto mp = layoutOf(e);
                 if (router.current() != &chamber || slide != Slide::None)
                     return;
                 if (chamber.isDragging())
                     chamber.dragTo(mp);
             };
-            ptr->onPointerUp = [this, worldOf](ax::PointerEvent* e) {
+            ptr->onPointerUp = [this, layoutOf](ax::PointerEvent* e) {
                 if (router.current() != &chamber || slide != Slide::None)
                     return;
-                const ax::Vec2 p = convertToNodeSpace(worldOf(e));
+                const auto p = layoutOf(e);
                 if (chamber.isDragging())
                 {
                     const bool tap = chamber.tapMission(p);
@@ -1926,16 +1939,19 @@ ax::Node* makeVortexFlow(std::function<void()> onExit, std::function<void()> onD
             }
             if (probeDrag.active && router.current() == &chamber && slide == Slide::None)
             {
+                // The probe's drag coordinates are scene space (y-up): the boundary converts each point once.
+                const auto root = layout::LayoutFrame::root(probeResH());
                 if (updates == probeDrag.frame)
-                    chamber.startDrag({probeDrag.x1, probeDrag.y1});
+                    chamber.startDrag(layout::fromScenePoint({probeDrag.x1, probeDrag.y1}, root));
                 else if (updates > probeDrag.frame && updates <= probeDrag.frame + probeDrag.steps)
                 {
                     const float t = static_cast<float>(updates - probeDrag.frame) / probeDrag.steps;
-                    chamber.dragTo({probeDrag.x1 + (probeDrag.x2 - probeDrag.x1) * t,
-                                    probeDrag.y1 + (probeDrag.y2 - probeDrag.y1) * t});
+                    chamber.dragTo(layout::fromScenePoint({probeDrag.x1 + (probeDrag.x2 - probeDrag.x1) * t,
+                                                           probeDrag.y1 + (probeDrag.y2 - probeDrag.y1) * t},
+                                                          root));
                     if (updates == probeDrag.frame + probeDrag.steps)
                     {
-                        chamber.endDrag({probeDrag.x2, probeDrag.y2});
+                        chamber.endDrag(layout::fromScenePoint({probeDrag.x2, probeDrag.y2}, root));
                         probeDrag.active = false;
                     }
                 }

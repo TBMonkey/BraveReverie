@@ -48,8 +48,8 @@ bool BattleHpBar::initWithRow(const ax::Rect& gaugeRow)
         return false;
     }
 
-    // The point is the row's authored top-left + (15, 8) in y-down terms; `layoutRect` gives y-up, so the top is
-    // `origin.y + h` and the point 8 px below. Anchor (0,1) -- the client's (`setBarPercent` const 0x2f31d90).
+    // Battle-world widget in y-up space: MainScene bridges the layout row via `toSceneRect`, so `origin.y + h`
+    // is the row's top and `(x + 15, top - 8)` is 8 px down. Anchor (0,1) -- client `setBarPercent` 0x2f31d90.
     const ax::Vec2 at(gaugeRow.origin.x + 15.0f, gaugeRow.origin.y + gaugeRow.size.height - 8.0f);
     // The DAMAGE sprite is the BOTTOM layer -- the client creates it FIRST (`createEnemyHpBar` 0x1b02490..f0), so the
     // just-lost strip shows THROUGH where the colour layers shrank past it; adding it on top painted the whole bar red.

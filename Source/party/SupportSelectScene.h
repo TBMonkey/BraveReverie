@@ -35,7 +35,7 @@ public:
 private:
     void choose(int index);
     void setFiltered(bool on);
-    void tapList(const ax::Vec2& p);
+    void tapList(layout::LayoutPoint p);
     prep::MissionContext _mission;
     std::string _key;
     UiScene* _sub    = nullptr;

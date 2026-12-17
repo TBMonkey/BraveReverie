@@ -21,7 +21,10 @@
 #endif
 #include "HostData.h"
 #include "Resolution.h"
+#include "TickerFeed.h"
 #include "UiScene.h"
+#include "core/UiSlotHost.h"
+#include "core/UiChrome.h"
 #include "VideoNode.h"
 #include "UnitDisplay.h"
 #include "VisionCardUI.h"
@@ -895,8 +898,8 @@ static void startBattleBgLayers(UiScene* ui, const std::string& spec)
     if (spec.empty())
         return;
     ax::Node* unitBg = ui->firstNode("unit_bg");
-    ax::Rect row;
-    if (unitBg == nullptr || !ui->layoutRect("unit_bg", row))
+    const auto row   = ui->resolveRowRect("unit_bg", {});
+    if (unitBg == nullptr || !row.has_value())
     {
         printf("HOME: SS5 backdrop not started - the 'unit_bg' node/row is missing\n");
         return;
@@ -907,9 +910,9 @@ static void startBattleBgLayers(UiScene* ui, const std::string& spec)
         printf("HOME: SS5 backdrop spec '%s' has no '#'; not started\n", spec.c_str());
         return;
     }
-    // The recovered placement and the layer loop live in ONE home (`BattleBg::startLayers`); `anchorTopY` is the anchor
-    // row's TOP edge; the module resolves the pack, cancels the parent's position and logs each layer.
-    const float anchorTopY = row.origin.y + row.size.height;
+    // The recovered placement and the layer loop live in ONE home (`BattleBg::startLayers`); `anchorTopY` is the
+    // anchor row's TOP edge in SCENE space (BattleBg's contract): one `toScenePoint` flip of the layout top-left.
+    const float anchorTopY = layout::toScenePoint(row->topLeft(), ui->frame()).y;
     BattleBg::startLayers("HOME", unitBg, probeResW(), anchorTopY, unitBg->getContentSize().height, spec, 3);
 
     // `setBg` also creates the full-screen `gradation.png` (alpha 234 top to 4), `setOpacity(153)`,
@@ -935,7 +938,7 @@ static void startBattleBgLayers(UiScene* ui, const std::string& spec)
                    {{"logical", "gradation.png"}, {"kind", "sprite_frame"}});
 }
 
-static void playTestVideo(ax::Node* parent)
+static void playTestVideo(UiScene* parent)
 {
     const char* env = std::getenv("PROBE_VIDEO");
     std::string p;
@@ -955,7 +958,10 @@ static void playTestVideo(ax::Node* parent)
     }
     video->setLooping(false);
     const auto s = video->getContentSize();
-    video->setPosition((probeResW() - s.width) * 0.5f, (probeResH() - s.height) * 0.5f);
+    // Centred in ROOT layout coordinates; the node keeps its (0,0) anchor -- the box's layout top-left.
+    layout::placeNode(video, parent->frame(),
+                      {probeResW() * 0.5f - s.width * 0.5f, probeResH() * 0.5f - s.height * 0.5f}, {s.width, s.height},
+                      {0.0f, 0.0f});
     video->setLocalZOrder(10000);
     parent->addChild(video);
     video->setOnComplete([parent, video]() {
@@ -968,7 +974,7 @@ static void playTestVideo(ax::Node* parent)
     fflush(stdout);
 }
 
-UiScene* makeHomeUi()
+UiScene* makeHomeUi(UiSlotHost& host)
 {
     // The header's numbers come from the player state, so report it with the screen.
     printPlayerState("HOME");
@@ -1378,21 +1384,67 @@ UiScene* makeHomeUi()
                       "header_stamina_time_label",
                       "header_lv_up_rest_caption",
                       "header_lv_up_rest_label"};
-    // Nothing else is hidden and nothing is substituted: the csv order is the client's paint order, and a frame the
-    // corpus lacks is reported as unresolved.
+    // The header/footer are rack chrome singletons (slots 104/106), not rows inside the page scene. Probe
+    // part/row isolation keeps the legacy single-scene build so its row walk stays intact.
+    const bool splitChrome = cfg.onlyCsv.empty() && cfg.onlyRow.empty() && cfg.csvs.size() >= 13;
+    UiScene* headerUi      = nullptr;
+    UiScene* footerUi      = nullptr;
+    if (splitChrome)
+    {
+        const std::string footerCsv = cfg.csvs[cfg.csvs.size() - 2];
+        const std::string headerCsv = cfg.csvs.back();
+        UiLayoutConfig headerCfg    = cfg;
+        headerCfg.tag               = "PROBE_HOME_HEADER";
+        headerCfg.csvs              = {headerCsv};
+        headerCfg.sections.clear();
+        UiLayoutConfig footerCfg = cfg;
+        footerCfg.tag            = "PROBE_HOME_FOOTER";
+        footerCfg.csvs           = {footerCsv};
+        footerCfg.sections.clear();
+        headerUi = UiScene::create(headerCfg);
+        footerUi = UiScene::create(footerCfg);
+        if (headerUi != nullptr)
+            host.chrome().setHeader(headerUi);
+        if (footerUi != nullptr)
+            host.chrome().setFooter(footerUi);
+        cfg.csvs.resize(cfg.csvs.size() - 2);
+    }
     buildHomeState(cfg);
     UiScene* ui = UiScene::create(cfg);
     // after the atlases are loaded, not before -- see `resolveBadgePages`.
     resolveBadgePages(ui, cfg.state, cfg.tag.c_str());
+    if (splitChrome)
+    {
+        // Ticker timing is the client's F_DEFINE_MST pair; the messages are the host's authored feed.
+        auto defineFloat = [](const char* key, float fallback) {
+            const std::string raw = mstDefine(key);
+            char* end             = nullptr;
+            const float v         = raw.empty() ? 0.0f : std::strtof(raw.c_str(), &end);
+            return (!raw.empty() && end != raw.c_str() && v > 0.0f) ? v : fallback;
+        };
+        auto defineIntForClient = [](const char* key, float fallback) {
+            const std::string raw = mstDefine(key);
+            char* end             = nullptr;
+            const long v          = raw.empty() ? 0 : std::strtol(raw.c_str(), &end, 10);
+            return (!raw.empty() && end != raw.c_str() && v > 0) ? static_cast<float>(v) : fallback;
+        };
+        // The client reads DISP_TIME with DefineMst::getIntValue 0x209bf98 (istream >> int).
+        const float disp              = defineIntForClient("TICKER_LOG_DISP_TIME", 2.8f);
+        const float coeff             = defineFloat("TICKER_LOG_FLOW_SPEED_COEFFICIENT", 0.01f);
+        const std::size_t tickerCount = installHomeTicker(host.chrome(), disp, coeff);
+        if (tickerCount > 0)
+            printf("TICKER: Home feed installed: %zu message(s), disp=%.2fs, flow=%.2f s/px\n", tickerCount, disp,
+                   coeff);
+    }
 
     // The Rookie Guide icon is a stub; for dev it is the manual video trigger. The row's own CSV rect is
     // the hit box, so a real click at the icon and `PROBE_TOUCH` both land on the same walk.
-    ax::Rect howTo;
-    if (ui->layoutRect("home_icon_10", howTo))
+    const auto howTo = ui->resolveRowRect("home_icon_10", {});
+    if (howTo.has_value())
     {
-        ui->addTouchTarget("home_icon_10", howTo);
-        printf("PROBE_HOME: home_icon_10 (Rookie Guide) -> video trigger (%.0f,%.0f %.0fx%.0f)\n", howTo.origin.x,
-               howTo.origin.y, howTo.size.width, howTo.size.height);
+        ui->addTouchTarget("home_icon_10", *howTo);
+        printf("PROBE_HOME: home_icon_10 (Rookie Guide) -> video trigger (%.0f,%.0f %.0fx%.0f)\n", howTo->x, howTo->y,
+               howTo->w, howTo->h);
     }
     else
         printf("PROBE_HOME: home_icon_10 has no rect; video trigger not bound\n");
@@ -1400,21 +1452,22 @@ UiScene* makeHomeUi()
     // The vortex tile's press feedback and hit box: `HomeMainMenuIcon::setIconTapSprite` 0x21e7360 makes the
     // tap row's `commonR_btnSquare-on.png` an additive nine-slice, hidden until `touchBegan` 0x21e74d0.
     {
-        ax::Rect tap;
-        if (ui->layoutRect("home_bottom_parts_main_menu_sp_dungeon_tap_sprite", tap))
+        const auto tap = ui->resolveRowRect("home_bottom_parts_main_menu_sp_dungeon_tap_sprite", {});
+        if (tap.has_value())
         {
             if (auto* glow =
                     ax::ui::Scale9Sprite::createWithSpriteFrameName("commonR_btnSquare-on.png", ax::Rect(0, 0, 90, 90)))
             {
-                glow->setAnchorPoint(ax::Vec2(0, 0));
-                glow->setContentSize(tap.size);
-                glow->setPosition(ax::Vec2(tap.origin.x, tap.origin.y));
+                glow->setContentSize(ax::Size(tap->w, tap->h));
+                // The glow occupies the row box, anchored bottom-left; `placeNode` flips the box's layout
+                // bottom-left against `frame` -- the one conversion for this sprite.
+                layout::placeNode(glow, ui->frame(), tap->topLeft(), {tap->w, tap->h}, {0.0f, 0.0f});
                 glow->setBlendFunc(ax::BlendFunc::ADDITIVE);
                 ui->addChild(glow);
                 ui->setPressSprite(kHomeVortexTileHit, glow);
-                ui->addTouchTarget(kHomeVortexTileHit, tap);
-                printf("PROBE_HOME: vortex tile hit (%.0f,%.0f %.0fx%.0f) + additive press sprite; tag 13\n",
-                       tap.origin.x, tap.origin.y, tap.size.width, tap.size.height);
+                ui->addTouchTarget(kHomeVortexTileHit, *tap);
+                printf("PROBE_HOME: vortex tile hit (%.0f,%.0f %.0fx%.0f) + additive press sprite; tag 13\n", tap->x,
+                       tap->y, tap->w, tap->h);
             }
             else
                 logx::emit(logx::Cat::Content, logx::Level::Error, "content.missing",
@@ -1430,8 +1483,8 @@ UiScene* makeHomeUi()
     printf("PROBE_HOME: ornament_vc_equipped -> %s  [%s]\n", homeVc.equipped ? "equipped" : "none", homeVc.why.c_str());
     if (homeVc.equipped)
     {
-        ax::Rect obj;
-        if (ui->layoutRect("home_ornament_vision_card_object", obj))
+        const auto obj = ui->resolveRowRect("home_ornament_vision_card_object", {});
+        if (obj.has_value())
         {
             // The card's files sit under ONE of four versioned visioncard directories; resolve the hit and
             // report which, the way `resolveBattleBgFile` does -- not every VC ships in the same pack.
@@ -1451,12 +1504,12 @@ UiScene* makeHomeUi()
                     break;
                 }
             }
-            if (auto* card = VisionCardUI::create(homeVc, obj, vcDir))
+            if (auto* card = VisionCardUI::create(homeVc, *obj, ui->frame(), vcDir))
             {
                 ui->addChild(card, 4);  // `initialize`'s z arg (the client's GameLayer z for the card)
                 printf("PROBE_HOME: VC card vc=%lld dir=%s object=(%.0f,%.0f %.0fx%.0f) -> %s\n", homeVc.vcId,
-                       vcDir.empty() ? "(none)" : vcDir.c_str(), obj.origin.x, obj.origin.y, obj.size.width,
-                       obj.size.height, card->animeFamily() ? "anime built (EdgeAnime, cgs 0)" : "illust built");
+                       vcDir.empty() ? "(none)" : vcDir.c_str(), obj->x, obj->y, obj->w, obj->h,
+                       card->animeFamily() ? "anime built (EdgeAnime, cgs 0)" : "illust built");
             }
         }
         else
@@ -1480,19 +1533,18 @@ UiScene* makeHomeUi()
     auto bgm = std::make_shared<BgmUi>();
     if (homeVc.equipped)
     {
-        BgmUi* b     = bgm.get();
-        b->bg        = ui->firstNode("home_ornament_vision_card_bgm_bg");
-        b->partition = ui->firstNode("home_ornament_vision_card_bgm_bg_partition");
-        b->label     = ui->firstNode("home_ornament_vision_card_bgm_label");
-        ax::Rect lr;
-        if (b->label && ui->layoutRect("home_ornament_vision_card_bgm_label", lr))
+        BgmUi* b      = bgm.get();
+        b->bg         = ui->firstNode("home_ornament_vision_card_bgm_bg");
+        b->partition  = ui->firstNode("home_ornament_vision_card_bgm_bg_partition");
+        b->label      = ui->firstNode("home_ornament_vision_card_bgm_label");
+        const auto lr = ui->resolveRowRect("home_ornament_vision_card_bgm_label", {});
+        if (b->label && lr.has_value())
         {
-            // The clip is the label's own row, extended 5 px DOWN in layout space -- which in Axmol space is
-            // 5 px off its bottom edge (origin.y is that bottom).
-            const ax::Vec2 clipOrigin(lr.origin.x, lr.origin.y - 5.0f);
-            auto* clip = ax::ClippingNode::create();
-            auto* stencil =
-                ax::LayerColor::create(ax::Color32(255, 255, 255, 255), lr.size.width, lr.size.height + 5.0f);
+            // The clip is the label's own row, extended 5 px DOWN in layout space (y-down: the rect's h grows).
+            const layout::LayoutRect clipRect{lr->x, lr->y, lr->w, lr->h + 5.0f};
+            const ax::Vec2 clipOrigin = layout::toScenePoint(clipRect.bottomLeft(), ui->frame());
+            auto* clip                = ax::ClippingNode::create();
+            auto* stencil             = ax::LayerColor::create(ax::Color32(255, 255, 255, 255), clipRect.w, clipRect.h);
             clip->setStencil(stencil);
             clip->setAnchorPoint(ax::Vec2(0, 0));
             clip->setPosition(clipOrigin);
@@ -1502,11 +1554,11 @@ UiScene* makeHomeUi()
             b->label->removeFromParent();
             clip->addChild(b->label);
             b->label->release();
-            b->label->setPosition(p - clipOrigin);
+            b->label->setPosition(p - clipOrigin);  // scene-space reparent offset: the label's own position
             printf(
                 "PROBE_HOME: BGM label clipped to its row +5 (GameLayer::setClip via setBgmNameLabel "
                 "0x1e566e4): (%.0f,%.0f %.0fx%.0f)\n",
-                clipOrigin.x, clipOrigin.y, lr.size.width, lr.size.height + 5.0f);
+                clipRect.x, clipRect.y, clipRect.w, clipRect.h);
         }
         b->slideOut = [b]() {
             if (!b->label)
@@ -1571,8 +1623,8 @@ UiScene* makeHomeUi()
         for (int i = 0; i < 5; ++i)
         {
             const std::string row = "home_unit_" + std::to_string(i + 1);
-            ax::Rect r;
-            if (!ui->layoutRect(row, r))
+            const auto r          = ui->resolveRowRect(row, {});
+            if (!r.has_value())
             {
                 printf("HOME: unit dot %d: row '%s' NOT in the layout - no dot built\n", i + 1, row.c_str());
                 continue;
@@ -1580,10 +1632,10 @@ UiScene* makeHomeUi()
             if (i >= (int)party.size())
             {
                 printf("HOME: unit dot %d: row '%s' at (%.0f,%.0f) but the party fixture has no slot %d\n", i + 1,
-                       row.c_str(), r.origin.x, r.origin.y, i + 1);
+                       row.c_str(), r->x, r->y, i + 1);
                 continue;
             }
-            auto* dot = UnitDisplay::createHomeDot(party[i].id, party[i].dir, r, i);
+            auto* dot = UnitDisplay::createHomeDot(party[i].id, party[i].dir, *r, ui->frame(), i);
             if (!dot)
             {
                 printf("HOME: unit dot %d: no player for id=%d dir=%s\n", i + 1, party[i].id, party[i].dir.c_str());
@@ -1592,12 +1644,12 @@ UiScene* makeHomeUi()
             ui->addChild(dot);
             // The client's touch target is the anime itself (`EdgeAnime::setTouchArea` tag 23 + slot,
             // `HomeScene::setUnitDot` 0x1e54ec8), not a layout row -- so the walk is told about it here.
-            ui->addTouchTarget("home_unit_dot_" + std::to_string(i + 1), r);
+            ui->addTouchTarget("home_unit_dot_" + std::to_string(i + 1), *r);
             unitDots.push_back(dot);
             ++built;
             printf("HOME: unit dot %d <- %s (id=%d) row=%s rect=(%.0f,%.0f %.0fx%.0f) scale=1.7 z=%d phase=%d\n", i + 1,
-                   party[i].name.c_str(), party[i].id, row.c_str(), r.origin.x, r.origin.y, r.size.width, r.size.height,
-                   dot->getLocalZOrder(), dot->phase());
+                   party[i].name.c_str(), party[i].id, row.c_str(), r->x, r->y, r->w, r->h, dot->getLocalZOrder(),
+                   dot->phase());
         }
         printf("HOME: unit dots built %d of 5 (party fixture: %zu slot(s))\n", built, party.size());
     }
@@ -1606,7 +1658,8 @@ UiScene* makeHomeUi()
     startBattleBgLayers(ui, bgEffectSpec);
     // `createSectionLine` 0x2096100 (`setLayout` 0x2095a34) then rotated 180 deg (0x2096178 -> 0x43340000), so
     // `header_DecoFrame.png` mirrors at the bottom; the box then moves by its size, over the bar.
-    if (ax::Node* line = ui->firstNode("footer_section_line"))
+    UiScene* footerScene = footerUi != nullptr ? footerUi : ui;
+    if (ax::Node* line = footerScene->firstNode("footer_section_line"))
     {
         line->setPositionX(0);
         // The 180 deg rotation translates the box by its own size (design y: -h, which is +h in Axmol y-up).
@@ -1643,9 +1696,10 @@ UiScene* makeHomeUi()
             ui->setRowVisible("header_lv_up_rest_label", false);  // no rest-exp source yet; see above
         }
     };
-    HeaderLine line;
-    line.apply(ui);
-    ui->setOnActivate([ui, line, unitDots, bgm, homeVc](const std::string& row) mutable {
+    UiScene* headerScene = headerUi != nullptr ? headerUi : ui;
+    auto line            = std::make_shared<HeaderLine>();
+    line->apply(headerScene);
+    auto homeActivate = [ui, headerScene, line, unitDots, bgm, homeVc](const std::string& row) mutable {
         if (row == "home_icon_10")
         {
             playTestVideo(ui);
@@ -1658,13 +1712,13 @@ UiScene* makeHomeUi()
         };
         if (row == "header_touch_rank_area")
         {
-            line.userName    = flip(line.restRank);
-            line.restStamina = 0;
+            line->userName    = flip(line->restRank);
+            line->restStamina = 0;
         }
         else if (row == "header_touch_stamina_area")
         {
-            line.userName = flip(line.restStamina);
-            line.restRank = 0;
+            line->userName = flip(line->restStamina);
+            line->restRank = 0;
         }
         else if (row == "header_menu_button" || row == "header_touch_menu_area")
         {
@@ -1727,10 +1781,13 @@ UiScene* makeHomeUi()
         }
         else
             return;
-        printf("PROBE_HOME: header second line -> '%s' ([0xb8]=%d [0xb9]=%d [0xba]=%d)\n", row.c_str(), line.userName,
-               line.restStamina, line.restRank);
-        line.apply(ui);
-    });
+        printf("PROBE_HOME: header second line -> '%s' ([0xb8]=%d [0xb9]=%d [0xba]=%d)\n", row.c_str(), line->userName,
+               line->restStamina, line->restRank);
+        line->apply(headerScene);
+    };
+    ui->setOnActivate(homeActivate);
+    if (headerUi != nullptr && headerUi != ui)
+        headerUi->setOnActivate(homeActivate);
     // LATENT: `setRowFrame` hid a row on an empty frame, unreachable in a normal run -- the check drives every page
     // and asserts A -> every other page -> A leaves every gear row as it was; opt-in `PROBE_MANIFEST_ROUNDTRIP=1`.
     if (getenv("PROBE_MANIFEST_ROUNDTRIP"))

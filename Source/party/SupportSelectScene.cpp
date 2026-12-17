@@ -5,6 +5,8 @@
 #include "core/Log.h"
 #include "HostData.h"    // session, playerState, unitView, companionRows
 #include "Resolution.h"  // probeResW/H, layoutFamilyCsv
+#include "core/UiChrome.h"
+#include "core/UiPlacement.h"  // layout:: value types + the single y-flip boundary
 #include "UnitDisplay.h"
 #include "UnitView.h"
 #include "res/ResourceProvider.h"
@@ -28,13 +30,13 @@ const char* const kTabFrames[5] = {"quest_tab_favorite_2.png", "quest_tab_event1
 constexpr float kRowPitch       = 168.0f;  // `ScrlObjectList::addObject` 0x22780a8: index × 168
 // `BitmapLabelEx` fonts: `setThumLv` 0x19e2e98 asks for type 9 (`unit_num18_outline`) for the Lv digits; the stat
 // rows carry 16 in the layout's font column, i.e. `unit_num16`.
-const char* kLvNumFont   = "cpk_extract/apk/common/font/unit_num18_outline.fnt";
+const char* kLvNumFont   = unitNumberFontPath();
 const char* kStatNumFont = "cpk_extract/apk/common/font/unit_num16.fnt";
 const char* kFpNumFont   = "cpk_extract/apk/common/font/unit_num18.fnt";
 const char* kRankNumFont = "cpk_extract/apk/common/font/common_num20.fnt";
 
 // The CSV's own row box, top-left y. `UiScene` builds a node only for rows with art or text, so a bare text
-// row (`view_order`) has no `layoutRect`; the file still carries the box the client puts the label at.
+// row (`view_order`) is not a built row query; the file still carries the box the client puts the label at.
 bool csvRowRect(const std::string& path, const char* name, ax::Rect& out)
 {
     std::istringstream in(ax::FileUtils::getInstance()->getStringFromFile(path));
@@ -67,18 +69,17 @@ SupportSelectScreen::SupportSelectScreen(prep::MissionContext mission) : _missio
 void SupportSelectScreen::build(UiSlotHost& host)
 {
     prep::loadPrepAssets();
-    for (int s : {1, 100, 104, 106})
+    for (int s : {1, 100})
         host.slot(s)->removeAllChildren();
     host.setOrigin({0.0f, 0.0f});
     const ax::Vec2 win = {probeResW(), probeResH()};
     if (!drawCommonGround(host, win))
-        host.slot(0)->addChild(ax::LayerColor::create(ax::Color32(20, 26, 46, 255), win.x, win.y));
+        host.slot(1)->addChild(ax::LayerColor::create(ax::Color32(20, 26, 46, 255), win.x, win.y));
 
-    _header = makeSharedTopBar("PREP_SUPPORT_HEADER");
-    if (_header != nullptr)
-        host.slot(104)->addChild(_header);
-    if (auto* footer = makeSharedFooter("PREP_SUPPORT_FOOTER"))
-        host.slot(106)->addChild(footer);
+    _header = host.chrome().ensureHeader();
+    host.chrome().slideInHeader();
+    host.chrome().ensureFooter();
+    host.chrome().slideInFooter();
     _sub = makeLegacySubHeader("PREP_SUPPORT_SUB", uiText("MISSION_SUPPORT_SELECT"), 0.0f, "locationnamebg.png");
     if (_sub != nullptr)
     {
@@ -120,12 +121,12 @@ void SupportSelectScreen::build(UiSlotHost& host)
     ax::Rect vr;
     if (csvRowRect(pageCsv, "view_order", vr))
     {
-        vr.origin.y   = probeResH() - vr.origin.y - vr.size.height;  // the CSV is top-left; nodes are y-up
-        auto* caption = ClientText::createLabel(uiText("SORT_TYPE"), 16.0f, ax::Color32(222, 226, 234, 255));
+        // The CSV row is a TOP-LEFT layout rect; both labels are placed through the layout boundary (no y-flip).
+        const auto frame = _page != nullptr ? _page->frame() : layout::LayoutFrame::root(probeResH());
+        auto* caption    = ClientText::createLabel(uiText("SORT_TYPE"), 16.0f, ax::Color32(222, 226, 234, 255));
         if (caption != nullptr)
         {
-            caption->setAnchorPoint({0.0f, 1.0f});
-            caption->setPosition({vr.origin.x, vr.origin.y + vr.size.height});
+            layout::placeNodeAnchor(caption, frame, {vr.origin.x, vr.origin.y}, {0.0f, 1.0f});
             // The sort band sits UNDER the map sub-header's plate (167..247 against 151..223), and the
             // client still shows these labels over it -- so they ride the sub-header's slot, above the plate.
             _sortLabels = ax::Node::create();
@@ -137,19 +138,17 @@ void SupportSelectScreen::build(UiSlotHost& host)
         auto* value = ClientText::createLabel(uiText("FRIEND_SORT_LASTPLAY"), 16.0f, ax::Color32(255, 150, 40, 255));
         if (value != nullptr)
         {
-            value->setAnchorPoint({0.0f, 1.0f});
-            value->setPosition({vr.origin.x, vr.origin.y + vr.size.height - 17.0f});
+            layout::placeNodeAnchor(value, frame, {vr.origin.x, vr.origin.y + 17.0f}, {0.0f, 1.0f});
             if (_sortLabels != nullptr)
                 _sortLabels->addChild(value, 0);
         }
     }
-    ax::Rect br;
-    if (_page->layoutRect("reinforce_sort_btn", br))
+    if (const auto br = _page->resolveRowRect("reinforce_sort_btn", {}))
     {
         _sortLabel = ax::Sprite::createWithSpriteFrameName("minibutton_label_sortfilter.png");
         if (_sortLabel != nullptr)
         {
-            _sortLabel->setPosition({br.origin.x + br.size.width * 0.5f, br.origin.y + br.size.height * 0.5f});
+            layout::placeNodeAnchor(_sortLabel, _page->frame(), br->center(), {0.5f, 0.5f});
             _page->addChild(_sortLabel, 2);
         }
         else if (logx::once("minibutton_label_sortfilter.png"))
@@ -176,19 +175,17 @@ void SupportSelectScreen::build(UiSlotHost& host)
             printf("PREP_SUPPORT: %s - the server's tab/sort lists are not wired in this pass\n", row.c_str());
     });
     for (int i = 0; i < 5; ++i)
-    {
-        ax::Rect r;
-        if (_page->layoutRect("reinforcement_list_tab_" + std::to_string(i + 1), r))
-            _page->addTouchTarget("tab_" + std::to_string(i + 1), r);
-    }
-    ax::Rect sr;
-    if (_page->layoutRect("reinforce_sort_btn", sr))
-        _page->addTouchTarget("reinforce_sort_btn", sr);
+        if (const auto r = _page->resolveRowRect("reinforcement_list_tab_" + std::to_string(i + 1), {}))
+            _page->addTouchTarget("tab_" + std::to_string(i + 1), *r);
+    if (const auto sr = _page->resolveRowRect("reinforce_sort_btn", {}))
+        _page->addTouchTarget("reinforce_sort_btn", *sr);
 
     // The list: the client's clip/bar rows are the geometry; the scroller is the shared `ScrlLayer` port.
     UiScrollList::Spec spec;
-    if (!_page->layoutRect("reinforcement_list_scroll_clip", spec.clip) ||
-        !_page->layoutRect("reinforcement_list_scroll_bar", spec.bar))
+    spec.frame          = _page->frame();
+    const auto clipRect = _page->resolveRowRect("reinforcement_list_scroll_clip", {});
+    const auto barRect  = _page->resolveRowRect("reinforcement_list_scroll_bar", {});
+    if (!clipRect.has_value() || !barRect.has_value())
     {
         if (logx::once("reinforcement_list_scroll_clip"))
             // Two rows, two records: `also` would hide the second miss from any count, and the count is the point.
@@ -199,6 +196,10 @@ void SupportSelectScreen::build(UiSlotHost& host)
                    "PREP_SUPPORT: the scroll bar row is MISSING -- the list draws no bar",
                    {{"logical", "reinforcement_list_scroll_bar"}, {"kind", "csv_row"}});
     }
+    if (clipRect.has_value())
+        spec.clip = *clipRect;
+    if (barRect.has_value())
+        spec.bar = *barRect;
     spec.rowHeight = kRowPitch;
     spec.barArtDir = kBarArtDir;
     _scroll.init(host.slot(1), spec);
@@ -270,13 +271,13 @@ void SupportSelectScreen::build(UiSlotHost& host)
         auto* rowUi                                            = UiScene::create(rcfg);
         if (rowUi == nullptr)
             continue;
-        ax::Rect stand;
-        if (rowUi->layoutRect("reinforcement_unit_stand", stand))
+        if (const auto stand = rowUi->resolveRowRect("reinforcement_unit_stand", {}))
         {
             // The row's own stand art is the generic plate; the client replaces it per rarity (`setThumUnitStand`)
             // and draws the STATIC `unit_ills` portrait over it, so the CSV sprite goes and the card art comes.
             rowUi->setRowVisible("reinforcement_unit_stand", false);
-            if (auto* thumb = UnitDisplay::createStandThumb(v, stand))
+            // The card's origin is the row's layout top-left; the flip lives in UnitDisplay's placement.
+            if (auto* thumb = UnitDisplay::createStandThumb(v, *stand, rowUi->frame()))
                 rowUi->addChild(thumb, 1);
             for (const char* nameRow : {"reinforcement_name_plate", "reinforcement_unit_name"})
                 if (auto* n = rowUi->firstNode(nameRow))
@@ -285,8 +286,8 @@ void SupportSelectScreen::build(UiSlotHost& host)
             // number): plate+name fade out first, the Lv group fades in first.
             if (auto* group = ax::Node::create())
             {
-                ax::Rect plate;
-                rowUi->layoutRect("reinforcement_name_plate", plate);
+                const layout::LayoutRect plate =
+                    rowUi->resolveRowRect("reinforcement_name_plate", {}).value_or(layout::LayoutRect{});
                 auto* icon = ax::Sprite::createWithSpriteFrameName("unit_chara_label_lv.png");
                 auto* num  = BitmapNumber::create(res::path(kLvNumFont), std::to_string(c.level));
                 if (icon != nullptr && num != nullptr)
@@ -301,8 +302,9 @@ void SupportSelectScreen::build(UiSlotHost& host)
                     group->addChild(icon);
                     group->addChild(num);
                     const float w = capW + num->textWidth() - 7.0f;
-                    group->setPosition({plate.origin.x + plate.size.width * 0.5f - w * 0.5f,
-                                        plate.origin.y + plate.size.height * 0.5f});
+                    layout::placeNodeAnchor(group, rowUi->frame(),
+                                            {plate.x + plate.w * 0.5f - w * 0.5f, plate.y + plate.h * 0.5f},
+                                            {0.0f, 0.0f});
                     rowUi->addChild(group, 3);
                     // `BitmapNumber` composes glyph sprites, so the fade targets them (an `ax::Node` has no
                     // opacity); the icon is a Sprite and takes it directly.
@@ -322,20 +324,18 @@ void SupportSelectScreen::build(UiSlotHost& host)
         }
         // `reinforcement_user_rank_num`: `getOrCreateSpriteBatchNodeCacheKey(0x14, ...)` at 0x22712b0 fixes the font
         // id at 20 = `common_num20` (FONT_RESOURCE_PATH), created TOP_LEFT in the row's box.
-        if (ax::Rect rr; rowUi->layoutRect("reinforcement_user_rank_num", rr))
+        if (const auto rr = rowUi->resolveRowRect("reinforcement_user_rank_num", {}))
             if (auto* rank = BitmapNumber::create(res::path(kRankNumFont), std::to_string(c.teamLv)))
             {
-                rank->setAnchorPoint({0.0f, 1.0f});
-                rank->setPosition({rr.origin.x, rr.origin.y + rr.size.height});
+                layout::placeNodeAnchor(rank, rowUi->frame(), {rr->x, rr->y}, {0.0f, 1.0f});
                 rowUi->addChild(rank, 2);
             }
         // `reinforcement_friend_point`: "+" + the per-row value (`setLayout` param_3), `createBitmapLabelEx(6, ...)`
         // = `unit_num18` (FONT_RESOURCE_PATH index 6).
-        if (ax::Rect fr; rowUi->layoutRect("reinforcement_friend_point", fr))
+        if (const auto fr = rowUi->resolveRowRect("reinforcement_friend_point", {}))
             if (auto* fp = BitmapNumber::create(res::path(kFpNumFont), "+" + std::to_string(10)))
             {
-                fp->setAnchorPoint({0.0f, 1.0f});
-                fp->setPosition({fr.origin.x, fr.origin.y + fr.size.height});
+                layout::placeNodeAnchor(fp, rowUi->frame(), {fr->x, fr->y}, {0.0f, 1.0f});
                 rowUi->addChild(fp, 2);
             }
         // The stat values are `BitmapLabelEx` in the client (`createBitmapLabelEx(rowName, ..., ANCHOR_TOP_RIGHT)`):
@@ -347,21 +347,20 @@ void SupportSelectScreen::build(UiSlotHost& host)
                                              std::pair<const char*, int>{"reinforcement_int", c.mag},
                                              std::pair<const char*, int>{"reinforcement_mnd", c.spr}})
         {
-            ax::Rect sr;
-            if (!rowUi->layoutRect(rowName, sr))
+            const auto sr = rowUi->resolveRowRect(rowName, {});
+            if (!sr.has_value())
                 continue;
             if (auto* num = BitmapNumber::create(res::path(kStatNumFont), std::to_string(value)))
             {
-                num->setAnchorPoint({1.0f, 1.0f});
-                num->setPosition({sr.origin.x + sr.size.width, sr.origin.y + sr.size.height});
+                layout::placeNodeAnchor(num, rowUi->frame(), {sr->x + sr->w, sr->y}, {1.0f, 1.0f});
                 rowUi->addChild(num, 2);
             }
         }
-        // A layout row's own origin is its bottom-left, offset by the design height: row `i`'s frame top lands on
-        // content y = -i × 168 (the client's placement).
-        rowUi->setPosition({4.0f, -probeResH() - static_cast<float>(i) * kRowPitch});
+        // Row `i`'s frame top lands on layout y = i × 168 inside the content's top-origin frame (the client's
+        // placement): the row's own extent is the design height, anchored bottom-left in its own scene space.
         rowUi->setInputEnabled(false);  // the list owns the gesture: a drag must not fire a row
-        _scroll.content()->addChild(rowUi);
+        _scroll.placeContentNode(rowUi, {4.0f, static_cast<float>(i) * kRowPitch}, {probeResW(), probeResH()},
+                                 {0.0f, 0.0f});
         _rows.push_back(rowUi);
         _ids.push_back(c.unitId);
         _names.push_back(v.master.hasEn ? v.master.nameEn : v.master.nameJp);
@@ -372,22 +371,24 @@ void SupportSelectScreen::build(UiSlotHost& host)
     _pad = ax::Node::create();
     _pad->setContentSize({win.x, win.y});
     host.slot(1)->addChild(_pad, 50);
+    // The pad rides the page's slot at the origin: its local scene space IS the page's layout frame.
+    const auto frame   = _page->frame();
     auto* tap          = ax::PointerEventListener::create();
-    tap->onPointerDown = [this, pad = _pad](ax::PointerEvent* e) {
-        const ax::Vec2 p = pad->convertToNodeSpace(e->getWorldPoint());
+    tap->onPointerDown = [this, pad = _pad, frame](ax::PointerEvent* e) {
+        const auto p = layout::fromScenePoint(pad->convertToNodeSpace(e->getWorldPoint()), frame);
         if (!_scroll.startDrag(p))
             return false;
         _scroll.dragTo(p);
         return true;
     };
-    tap->onPointerMove = [this, pad = _pad](ax::PointerEvent* e) {
+    tap->onPointerMove = [this, pad = _pad, frame](ax::PointerEvent* e) {
         if (_scroll.isDragging())
-            _scroll.dragTo(pad->convertToNodeSpace(e->getWorldPoint()));
+            _scroll.dragTo(layout::fromScenePoint(pad->convertToNodeSpace(e->getWorldPoint()), frame));
     };
-    tap->onPointerUp = [this, pad = _pad](ax::PointerEvent* e) {
+    tap->onPointerUp = [this, pad = _pad, frame](ax::PointerEvent* e) {
         if (!_scroll.isDragging())
             return;
-        const ax::Vec2 p = pad->convertToNodeSpace(e->getWorldPoint());
+        const auto p = layout::fromScenePoint(pad->convertToNodeSpace(e->getWorldPoint()), frame);
         if (_scroll.endDrag(p))
             tapList(p);
     };
@@ -410,16 +411,12 @@ void SupportSelectScreen::build(UiSlotHost& host)
                            {{"logical", frame}, {"kind", "sprite_frame"}});
             return;
         }
-        s->setAnchorPoint({0.0f, 0.0f});
-        s->setPosition({4.0f, -static_cast<float>(row + 1) * kRowPitch});
-        _scroll.content()->addChild(s, 0);
+        // The tile's top sits at (row+1) × pitch minus its own height; the caption centres on the tile's box.
+        const auto tileTop = static_cast<float>(row + 1) * kRowPitch - s->getContentSize().height;
+        const auto drawn   = layout::LayoutSize{s->getContentSize().width, s->getContentSize().height};
+        _scroll.placeContentNode(s, {4.0f, tileTop}, drawn, {0.0f, 0.0f});
         if (auto* l = ClientText::createLabel(text, size, ax::Color32(255, 255, 255, 255)))
-        {
-            l->setAnchorPoint({0.5f, 0.5f});
-            l->setPosition({4.0f + s->getContentSize().width * 0.5f,
-                            -static_cast<float>(row) * kRowPitch - s->getContentSize().height * 0.5f});
-            _scroll.content()->addChild(l, 1);
-        }
+            _scroll.placeContentNode(l, {4.0f, static_cast<float>(row) * kRowPitch}, drawn, {0.5f, 0.5f});
     };
     if (_ownTile)
         addTile("list_selectAlly_frame.png", uiText("SELECT_OWNUNIT_BUTTON"), 15.0f, index++);
@@ -428,7 +425,7 @@ void SupportSelectScreen::build(UiSlotHost& host)
     printf(
         "PREP_SUPPORT: SupportSelectScene - 5 tabs (tab 1 selected), %zu served row(s) from the companion list;"
         " clip %.0fx%.0f, pitch %.0f, scroll %.0f/%.0f\n",
-        _rows.size(), spec.clip.size.width, spec.clip.size.height, kRowPitch, _scroll.scrollPx(), _scroll.maxScroll());
+        _rows.size(), spec.clip.w, spec.clip.h, kRowPitch, _scroll.scrollPx(), _scroll.maxScroll());
     host.dump(debugName());
 }
 
@@ -443,7 +440,7 @@ void SupportSelectScreen::setFiltered(bool on)
             _sortLabel->setSpriteFrame(sf);
 }
 
-void SupportSelectScreen::tapList(const ax::Vec2& p)
+void SupportSelectScreen::tapList(layout::LayoutPoint p)
 {
     const int index  = _scroll.rowAt(p);
     const int served = static_cast<int>(_rows.size());
@@ -487,24 +484,27 @@ void SupportSelectScreen::choose(int index)
 
 void SupportSelectScreen::dragAt(float x1, float y1, float x2, float y2)
 {
-    const ax::Vec2 p1{x1, y1};
+    const auto frame = _page != nullptr ? _page->frame() : layout::LayoutFrame::root(probeResH());
+    const auto p1    = layout::fromScenePoint({x1, y1}, frame);
+    const auto p2    = layout::fromScenePoint({x2, y2}, frame);
     if (!_scroll.startDrag(p1))
     {
         printf("PREP_SUPPORT_DRAG: (%.0f,%.0f) is outside the clip/bar\n", x1, y1);
         return;
     }
-    _scroll.dragTo({x1, y1 + (y2 - y1) * 0.25f});
-    _scroll.dragTo({x1, y1 + (y2 - y1) * 0.50f});
-    _scroll.dragTo({x1, y1 + (y2 - y1) * 0.75f});
-    _scroll.dragTo({x2, y2});
-    const bool tap = _scroll.endDrag({x2, y2});
+    _scroll.dragTo({p1.x + (p2.x - p1.x) * 0.25f, p1.y + (p2.y - p1.y) * 0.25f});
+    _scroll.dragTo({p1.x + (p2.x - p1.x) * 0.50f, p1.y + (p2.y - p1.y) * 0.50f});
+    _scroll.dragTo({p1.x + (p2.x - p1.x) * 0.75f, p1.y + (p2.y - p1.y) * 0.75f});
+    _scroll.dragTo(p2);
+    const bool tap = _scroll.endDrag(p2);
     printf("PREP_SUPPORT_DRAG: (%.0f,%.0f) -> (%.0f,%.0f) tap=%d scroll=%.0f/%.0f\n", x1, y1, x2, y2, tap ? 1 : 0,
            _scroll.scrollPx(), _scroll.maxScroll());
 }
 
 void SupportSelectScreen::touchAt(float x, float y)
 {
-    const ax::Vec2 p{x, y};
+    const auto frame = _page != nullptr ? _page->frame() : layout::LayoutFrame::root(probeResH());
+    const auto p     = layout::fromScenePoint({x, y}, frame);
     if (_scroll.startDrag(p))
     {
         _scroll.dragTo(p);
@@ -516,19 +516,19 @@ void SupportSelectScreen::touchAt(float x, float y)
     }
     if (_page != nullptr)
     {
-        const std::string took = _page->handleTouchAt(x, y);
+        const std::string took = _page->handleTouchAt(p);
         if (!took.empty())
         {
             printf("PREP_SUPPORT_TOUCH: (%.0f,%.0f) -> %s\n", x, y, took.c_str());
-            _page->handlePointerUp(x, y);
+            _page->handlePointerUp(p);
             return;
         }
     }
     if (_sub != nullptr)
     {
-        const std::string took = _sub->handleTouchAt(x, y);
+        const std::string took = _sub->handleTouchAt(p);
         printf("PREP_SUPPORT_TOUCH: (%.0f,%.0f) -> %s\n", x, y, took.empty() ? "(nothing consumed it)" : took.c_str());
-        _sub->handlePointerUp(x, y);
+        _sub->handlePointerUp(p);
     }
 }
 
@@ -539,7 +539,7 @@ void SupportSelectScreen::teardown(UiSlotHost& host)
         ax::Director::getInstance()->getEventDispatcher()->removeEventListener(_tap);
         _tap = nullptr;
     }
-    for (int s : {1, 100, 104, 106})
+    for (int s : {1, 100})
         host.slot(s)->removeAllChildren();
     _sub        = nullptr;
     _header     = nullptr;

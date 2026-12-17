@@ -21,7 +21,7 @@ ax::Vec2 canvas()
 }
 
 // Each screen fills slots and nothing else: no Scene, no adoption. Slot 1 is the background, 11 the page and
-// 30 a shared strip, so a change shows which band the runner empties.
+// 30 a shared strip, so a change shows what clearWork removes (1 persists, 11/30 clear).
 struct ListScreen : UiScreen
 {
     const char* debugName() const override { return "vortex-list"; }
@@ -90,7 +90,7 @@ public:
         else if (_stage == 3 && !_router.isTransitioning() && _clock >= 4.0f)
         {
             _router.host().dump("final");
-            printf("RUNTIME: done - slot 1 held its content across 2 changes, the 2..99 band was emptied\n");
+            printf("RUNTIME: done - slot 1 held its content across 2 changes; clearWork emptied the work band\n");
             _done = true;
             unscheduleUpdate();
         }

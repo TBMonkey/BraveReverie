@@ -8,6 +8,7 @@
 
 #include "BattleAbilityMenu.h"
 #include "core/Log.h"
+#include "core/UiPlacement.h"      // layout:: placement helpers (the single y-flip boundary)
 #include "res/ResourceProvider.h"  // `res::path`: a logical path resolved through the packs
 
 #include <cmath>
@@ -94,8 +95,9 @@ std::string textLookup(const char* key)
     return key;
 }
 
-// One row's rect from the menu's CSV: `x,y,w,h,flags,name,frame,` (the same schema the item menu reads).
-bool csvRowRect(const char* rowName, ax::Rect& out)
+// One row's rect from the menu's CSV: `x,y,w,h,flags,name,frame,` (the same schema the item menu reads),
+// as a top-left LAYOUT rect (y-down).
+bool csvRowRect(const char* rowName, layout::LayoutRect& out)
 {
     // `res::path`, NOT the bare literal: a CWD-relative open resolves only when the process happens to start in the
     // repo root, so every packaged run lost all six entry templates and the menu rendered its empty state alone.
@@ -117,8 +119,8 @@ bool csvRowRect(const char* rowName, ax::Rect& out)
         }
         if (field.size() < 6 || field[5] != rowName)
             continue;
-        out = ax::Rect(std::atof(field[0].c_str()), std::atof(field[1].c_str()), std::atof(field[2].c_str()),
-                       std::atof(field[3].c_str()));
+        out = layout::LayoutRect{(float)std::atof(field[0].c_str()), (float)std::atof(field[1].c_str()),
+                                 (float)std::atof(field[2].c_str()), (float)std::atof(field[3].c_str())};
         return true;
     }
     return false;
@@ -222,14 +224,14 @@ bool BattleAbilityMenu::build(float designW)
     // The draw numbers (size 28, white, align 5, -14 px) are BORROWED from the item menu - this call is unread.
     cfg.forceLabel.push_back("magic_menu_scrl_area");
     cfg.texts["magic_menu_scrl_area"] = textLookup("ABILITY_NOTHING");
-    ax::Rect area;
-    if (csvRowRect("magic_menu_scrl_area", area) && area.size.height > 0.0f)
+    layout::LayoutRect area;
+    if (csvRowRect("magic_menu_scrl_area", area) && area.h > 0.0f)
     {
         // The same fields `BattleItemMenu` fills for its empty state, with the same numbers (borrowed --
         // see the header): ax/ay are the reference point in layout fractions, white, explicit size, align 5.
         UiLayoutConfig::LabelSpec spec;
         spec.ax          = 0.5f;
-        spec.ay          = 0.5f + (-14.0f) / area.size.height;
+        spec.ay          = 0.5f + (-14.0f) / area.h;
         spec.align       = 5;  // both centres (UiScene.h's 3x3 enum)
         spec.hasFontSize = true;
         spec.pointSize   = 28;
@@ -239,7 +241,7 @@ bool BattleAbilityMenu::build(float designW)
         printf(
             "ABILITYMENU: empty state '%s' in the scroll area (%.0fx%.0f) -- draw numbers borrowed from the "
             "item menu until this menu's own call is read\n",
-            cfg.texts["magic_menu_scrl_area"].c_str(), area.size.width, area.size.height);
+            cfg.texts["magic_menu_scrl_area"].c_str(), area.w, area.h);
     }
     else
         logx::emit(logx::Cat::Content, logx::Level::Error, "content.missing",
@@ -351,10 +353,9 @@ bool BattleAbilityMenu::build(float designW)
     // Entry-cell touch targets, registered ONCE on the six AUTHORED panel rows (cells are built at run time, no row
     // names them) with the walk's tap/slide-off rules; `PROBE_UI_ACT=30:magic_entry_2` fires one headlessly.
     {
-        constexpr float kPanelH = 960.0f;  // the menu's own design height (the space the CSV is authored in)
         for (int i = 1; i <= 6; ++i)
         {
-            ax::Rect r;
+            layout::LayoutRect r;
             const std::string row = "magic_menu_panel" + std::to_string(i);
             if (!csvRowRect(row.c_str(), r))
             {
@@ -364,9 +365,8 @@ bool BattleAbilityMenu::build(float designW)
                     {{"logical", row}, {"kind", "row"}, {"slot", std::to_string(i)}});
                 continue;
             }
-            _menu->addTouchTarget(
-                "magic_entry_" + std::to_string(i),
-                ax::Rect(r.origin.x, kPanelH - r.origin.y - r.size.height, r.size.width, r.size.height));
+            // The CSV row IS the layout rect (top-left, y-down): no kPanelH/y-up conversion.
+            _menu->addTouchTarget("magic_entry_" + std::to_string(i), r);
         }
         printf("ABILITYMENU: 6 entry-cell touch targets (magic_entry_1..6) on the authored panel rows\n");
     }
@@ -468,7 +468,7 @@ constexpr float kLvNumDrop = 14.0f;  // DERIVED: `unit_num12`'s cell height; agr
 // Bitmap fonts, not TTF: `FONT_RESOURCE_PATH` 0x365d9c0 (16 faces, 0-15); level = font 0 (0x2213a14), MP = font 9
 // (0x2213b74), 0.8/0.65 (0x3f4ccccd/0x3f266666, 0x2213b50), 0x397f170 -> 0x3efd258, in `updatePosition` 0x2213870.
 constexpr const char* kFontLevelNum12 = "cpk_extract/apk/common/font/unit_num12.fnt";
-constexpr const char* kFontMpNum18Out = "cpk_extract/apk/common/font/unit_num18_outline.fnt";
+const char* const kFontMpNum18Out     = unitNumberFontPath();
 // NAME box = the cell's row (`magic_name` 184x22, `magic_text` 184x54, `layout_battle_magic_menu.csv`), not the item
 // frame 0x22114d4; 18 -> 13 via `adjustFontSize` 0x1a32968 (`drawCustomString` 0x1a48680), `fitFontSize` 0x19d2dbc.
 constexpr int kNameFontSizeRequested = 18;  // ITEM_NAME_FONT_SIZE @0x2f9cca8 -- the REQUEST, not the result
@@ -577,7 +577,7 @@ void BattleAbilityMenu::rebuildRows()
         return;
     }
 
-    ax::Rect panel1, iconRow, nameRow, mpRow, textRow;
+    layout::LayoutRect panel1, iconRow, nameRow, mpRow, textRow;
     if (!csvRowRect("magic_menu_panel1", panel1) || !csvRowRect("magic_name", nameRow) ||
         !csvRowRect("magic_mp", mpRow) || !csvRowRect("magic_text", textRow) || !csvRowRect("magic_icon", iconRow))
     {
@@ -588,14 +588,13 @@ void BattleAbilityMenu::rebuildRows()
         return;
     }
 
-    // CSV rows are y-DOWN; this host is y-up with 960 as the top. A row's bottom-left is the anchor.
-    constexpr float H = 960.0f;
-    const auto yUp    = [&](const ax::Rect& r) { return H - r.origin.y - r.size.height; };
-    const ax::Vec2 p1(panel1.origin.x, yUp(panel1));
-    const ax::Vec2 dName(nameRow.origin.x - p1.x, yUp(nameRow) - p1.y);
-    const ax::Vec2 dMp(mpRow.origin.x - p1.x, yUp(mpRow) - p1.y);
-    const ax::Vec2 dText(textRow.origin.x - p1.x, yUp(textRow) - p1.y);
-    const ax::Vec2 dIcon(iconRow.origin.x - p1.x, yUp(iconRow) - p1.y);
+    // CSV rows are top-left LAYOUT rects (y-down) in the menu's own 960 design frame; every position below is
+    // computed in that space and placed through UiPlacement -- no y-up conversion at the call site.
+    const layout::LayoutFrame f = _menu->frame();
+    const layout::LayoutPoint p1(panel1.x, panel1.y);
+    const layout::LayoutDelta dName{nameRow.x - panel1.x, nameRow.y - panel1.y};
+    const layout::LayoutDelta dText{textRow.x - panel1.x, textRow.y - panel1.y};
+    const layout::LayoutDelta dIcon{iconRow.x - panel1.x, iconRow.y - panel1.y};
 
     constexpr std::size_t kSlots = 6;
     for (std::size_t i = 0; i < entries.size() && i < kSlots; ++i)
@@ -603,14 +602,14 @@ void BattleAbilityMenu::rebuildRows()
         const Entry& e = entries[i];
         // The six authored panels ARE the six slots (2 columns x 3 rows); the slot's own row is used when the
         // CSV has it, and the client's `getPanelPos` arithmetic only covers a missing row.
-        ax::Rect slot             = panel1;
+        layout::LayoutRect slot   = panel1;
         const std::string slotRow = "magic_menu_panel" + std::to_string(i + 1);
         if (!csvRowRect(slotRow.c_str(), slot))
         {
-            slot.origin.x = panel1.origin.x + (panel1.size.width + 4.0f) * static_cast<float>(i % 2);
-            slot.origin.y = panel1.origin.y + panel1.size.height * static_cast<float>(i / 2);
+            slot.x = panel1.x + (panel1.w + 4.0f) * static_cast<float>(i % 2);
+            slot.y = panel1.y + panel1.h * static_cast<float>(i / 2);
         }
-        const ax::Vec2 p(slot.origin.x, yUp(slot));
+        const layout::LayoutPoint p(slot.x, slot.y);
 
         // The pick entry carries the client's reserved command per row kind: `reserveLimitBurstAction` 0x1c2e0f4 = 6,
         // `reserveMagicAction` 0x1c2ce50 = 2, `reserveSpecialAction` 0x1c2cfc4 = 3; target `magic_entry_<slot>`.
@@ -636,8 +635,7 @@ void BattleAbilityMenu::rebuildRows()
                            {{"logical", tile}, {"kind", "sprite_frame"}, {"entry", std::to_string(i)}});
             continue;
         }
-        panel->setAnchorPoint(ax::Vec2(0.0f, 0.0f));
-        panel->setPosition(p);
+        layout::placeNode(panel, f, p, layout::drawnSize(panel), {0.0f, 0.0f});
         _rows->addChild(panel, 1);
         _rowPanels.back() = panel;  // the flash copies this row's own position (playPanelTouchAnime)
 
@@ -651,9 +649,8 @@ void BattleAbilityMenu::rebuildRows()
             auto* icon             = path.empty() ? nullptr : ax::Sprite::create(path);
             if (icon)
             {
-                icon->setAnchorPoint(ax::Vec2(0.5f, 0.5f));
-                icon->setPosition(p.x + dIcon.x + iconRow.size.width * 0.5f,
-                                  p.y + dIcon.y + iconRow.size.height * 0.5f);
+                layout::placeNodeAnchor(icon, f, {p.x + dIcon.dx + iconRow.w * 0.5f, p.y + dIcon.dy + iconRow.h * 0.5f},
+                                        {0.5f, 0.5f});
                 _rows->addChild(icon, 2);
                 _rowIcons.back() = icon;
             }
@@ -675,7 +672,7 @@ void BattleAbilityMenu::rebuildRows()
         const char* sizeEnv = std::getenv("PROBE_NAME_SIZE");
         const float forced  = (sizeEnv != nullptr && *sizeEnv != 0) ? std::atof(sizeEnv) : 0.0f;
         const float nameSize =
-            forced > 0.0f ? forced : ClientText::fitFontSize(nameText, fontPath(), kNameFontSize, nameRow.size.height);
+            forced > 0.0f ? forced : ClientText::fitFontSize(nameText, fontPath(), kNameFontSize, nameRow.h);
         if (auto* name = ax::Label::createWithTTF(nameText, fontPath(), ClientText::rasterSize(nameSize)))
         {
             name->setScale(ClientText::designScale());  // supersampled: see ClientText.h
@@ -706,8 +703,7 @@ void BattleAbilityMenu::rebuildRows()
                 }
             }
             printf("ABILITYMENU:   lineHeight=%.3f lineSpacing=%.3f\n", name->getLineHeight(), name->getLineSpacing());
-            name->setAnchorPoint(ax::Vec2(0.0f, 0.5f));
-            name->setPosition(p.x + dName.x, p.y + dName.y + nameRow.size.height * 0.5f);
+            layout::placeNodeAnchor(name, f, {p.x + dName.dx, p.y + dName.dy + nameRow.h * 0.5f}, {0.0f, 0.5f});
             _rows->addChild(name, 3);
         }
 
@@ -715,10 +711,10 @@ void BattleAbilityMenu::rebuildRows()
         // height, the label created once at the answer with the height unbounded (`setDimensions(width, 0)`).
         if (!e.description.empty())
         {
-            const float descSize = ClientText::fitFontSize(e.description, fontPath(), kNameFontSize,
-                                                           textRow.size.height, textRow.size.width);
+            const float descSize =
+                ClientText::fitFontSize(e.description, fontPath(), kNameFontSize, textRow.h, textRow.w);
             auto* desc = ax::Label::createWithTTF(e.description, fontPath(), ClientText::rasterSize(descSize),
-                                                  ax::Vec2(textRow.size.width * ClientText::supersample(), 0.0f),
+                                                  ax::Vec2(textRow.w * ClientText::supersample(), 0.0f),
                                                   ax::TextHAlignment::LEFT, ax::TextVAlignment::TOP);
             if (desc)
             {
@@ -733,18 +729,17 @@ void BattleAbilityMenu::rebuildRows()
                 printf(
                     "ABILITYMENU:   explain fits at size %.0f (%d line(s), box %.0fx%.0f => height %.0f, "
                     "lineHeight=%.1f (%.2f em), label.fontSize=%.1f scale=%.2f)\n",
-                    descSize, descLines, textRow.size.width, textRow.size.height, desc->getContentSize().height,
-                    desc->getLineHeight(), ClientText::lineHeightEm(fontPath()), desc->getTTFConfig().fontSize,
-                    desc->getScaleY());
-                desc->setAnchorPoint(ax::Vec2(0.0f, 1.0f));  // the box's top-left, growing downward
-                desc->setPosition(p.x + dText.x, p.y + dText.y + textRow.size.height);
+                    descSize, descLines, textRow.w, textRow.h, desc->getContentSize().height, desc->getLineHeight(),
+                    ClientText::lineHeightEm(fontPath()), desc->getTTFConfig().fontSize, desc->getScaleY());
+                // The box's top-left (scene anchor (0,1) = the layout top-left), growing downward.
+                layout::placeNodeAnchor(desc, f, {p.x + dText.dx, p.y + dText.dy}, {0.0f, 1.0f});
                 _rows->addChild(desc, 3);
             }
         }
 
-        // The panel's TOP edge in this host's y-up space: every derived delta below is a UI (y-down) offset
-        // from it, so an element's bottom = panelTop - dy - its own height.
-        const float panelTop = p.y + slot.size.height;
+        // The panel's TOP edge: placements below use the LAYOUT top (p.y) plus the client's y-down deltas;
+        // `panelTop` stays in scene space (via `toScenePoint`) only so the diagnostic logs read coherently.
+        const float panelTop = layout::toScenePoint(p, f).y;
 
         // The MP cell: the caption is art (`text_mp.png`), the number beside it - both positions from
         // `SkillInfoImpl::updatePosition`, not the earlier guess at half the caption's width.
@@ -752,8 +747,7 @@ void BattleAbilityMenu::rebuildRows()
         {
             if (auto* cap = ax::Sprite::createWithSpriteFrameName("text_mp.png"))
             {
-                cap->setAnchorPoint(ax::Vec2(0.0f, 0.0f));
-                cap->setPosition(p.x + kMpCapX, panelTop - kMpCapY - cap->getContentSize().height);
+                layout::placeNode(cap, f, {p.x + kMpCapX, p.y + kMpCapY}, layout::drawnSize(cap), {0.0f, 0.0f});
                 _rows->addChild(cap, 3);
             }
             // MP number = the client's BITMAP label (SCAFFOLDS S-7): font 9 (0x2213b74), scale 0.8, or 0.65 above 3
@@ -765,9 +759,8 @@ void BattleAbilityMenu::rebuildRows()
                 // (x,H-y): the delta hits the ANCHOR, not the box top; >3 chars up 3, scale 0.65.
                 const bool longNum = mpText.size() > 3;
                 const float dy     = (longNum ? kMpNumY - 3.0f : kMpNumY) + kMpNumDrop;
-                num->setAnchorPoint(ax::Vec2(0.0f, 0.0f));
                 num->setScale(longNum ? 0.65f : 0.8f);
-                num->setPosition(p.x + kMpNumX, panelTop - dy);
+                layout::placeNodeAnchor(num, f, {p.x + kMpNumX, p.y + dy}, {0.0f, 0.0f});
                 _rows->addChild(num, 3);
                 // GEOMETRY, printed so the placement can be CHECKED against an emulator crop without a
                 // screenshot: the node's position, its glyph box and the scale are what decide the ink.
@@ -791,8 +784,7 @@ void BattleAbilityMenu::rebuildRows()
             {
                 if (auto* orb = ax::Sprite::createWithSpriteFrameName(orbFrame))
                 {
-                    orb->setAnchorPoint(ax::Vec2(0.0f, 0.0f));
-                    orb->setPosition(p.x + kOrbX, panelTop - kOrbY - orb->getContentSize().height);
+                    layout::placeNode(orb, f, {p.x + kOrbX, p.y + kOrbY}, layout::drawnSize(orb), {0.0f, 0.0f});
                     _rows->addChild(orb, 3);
                 }
                 else if (logx::once(orbFrame))
@@ -804,16 +796,14 @@ void BattleAbilityMenu::rebuildRows()
             {
                 if (auto* plate = ax::Sprite::createWithSpriteFrameName("unit_magic_lv.png"))
                 {
-                    plate->setAnchorPoint(ax::Vec2(0.0f, 0.0f));
-                    plate->setPosition(p.x + kLvX, panelTop - kLvY - plate->getContentSize().height);
+                    layout::placeNode(plate, f, {p.x + kLvX, p.y + kLvY}, layout::drawnSize(plate), {0.0f, 0.0f});
                     _rows->addChild(plate, 3);
                 }
                 // Level number = BITMAP font 0 (`unit_num12`), `setSkillInfoLayout` 0x2213a14 (no shrink), placed by
                 // `updatePosition` 0x2213fc0-0x2213fe4, same `setUIPosition` convention as the MP number.
                 if (auto* lvnum = BitmapNumber::create(res::path(kFontLevelNum12), std::to_string(e.rank)))
                 {
-                    lvnum->setAnchorPoint(ax::Vec2(0.0f, 0.0f));
-                    lvnum->setPosition(p.x + kLvNumX, panelTop - (kLvNumY + kLvNumDrop));
+                    layout::placeNodeAnchor(lvnum, f, {p.x + kLvNumX, p.y + kLvNumY + kLvNumDrop}, {0.0f, 0.0f});
                     _rows->addChild(lvnum, 3);
                     printf(
                         "ABILITYMENU:   lv number '%d' node=(%.1f,%.1f) box=%.1fx%.1f scale=%.2f "

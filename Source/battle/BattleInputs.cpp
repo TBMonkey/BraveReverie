@@ -391,7 +391,8 @@ BattleInputs resolveBattleInputs(int actedSlot)
     const auto bucket         = store->store().find(storeDeck);
     const std::size_t records = bucket == store->store().end() ? 0 : bucket->second.size();
     in.rows.push_back(
-        {rowText("save gear %zu id(s) worn, %zu store record(s) in deck %lld, %s", wornIds.size(), records, storeDeck,
+        {rowText("save gear %zu id(s) worn, %zu store record(s) in deck %lld, %d store/party mismatch(es), %s",
+                 wornIds.size(), records, storeDeck, differed,
                  incoherent == 0 ? "every owned count covers its wearers" : "INCONSISTENT -- see above"),
          "`checkEquipCountAddUnitForParty` 0x1ab4268 at wanted=0 (a static save adds nothing) with the wearers "
          "from getEquipedUserUnitNumWithPartyType 0x1da7780 -> 0x1da7170; the store is filed per (roster id, deck) "

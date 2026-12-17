@@ -9,7 +9,8 @@
 #pragma once
 
 #include "MainScene.h"
-#include "UnitView.h"  // the instance view the card is built from
+#include "UnitView.h"          // the instance view the card is built from
+#include "core/UiPlacement.h"  // layout:: value types + the single y-flip boundary (LayoutFrame, placeNode*)
 
 #include <string>
 
@@ -18,36 +19,43 @@ class EdgeAnimePlayer;
 class UnitDisplay : public ax::Node
 {
 public:
-    // The home dot, from `HomeScene::setUnitDot` 0x1e54c44: feet at the row box's bottom-centre (`x + w*0.5`, `y + h`),
-    // scale 1.7 (`fmov s2` of `0x3fd9999a`), per-slot draw order from its table at 0x2f5b758 = {1,3,11,2,10}. `row` is
-    // Axmol space (`UiScene::layoutRect`), where `origin.y` IS the bottom edge.
-    static UnitDisplay* createHomeDot(int unitId, const std::string& spriteDir, const ax::Rect& row, int slot);
+    // The home dot, `HomeScene::setUnitDot` 0x1e54c44: feet at the row's LAYOUT bottom-centre
+    // (`row.x + row.w*0.5`, `row.y + row.h`), scale 1.7, z from 0x2f5b758. `frame` = the parent page's frame.
+    static UnitDisplay* createHomeDot(int unitId,
+                                      const std::string& spriteDir,
+                                      const layout::LayoutRect& row,
+                                      layout::LayoutFrame frame,
+                                      int slot);
 
-    // The unit-detail stand, from `UnitDetailCommonScene::setUnitAnime(bool)` 0x25c4980: the stand frame
-    // (`UnitRarityUtil::getUnitStandImageName` 0x1a84c68, arg 1 = large), `ANCHOR_MIDDLE_BOTTOM`, then the wait
-    // anime at the row's bottom-centre; `scale` is the caller's (detail 1.8), `rarity` picks the frame (open for NV).
+    // The unit-detail stand, `setUnitAnime` 0x25c4980: rarity frame at `standRow` bottom-centre (scale 1.0,
+    // added first) + wait anime at `charaRow` bottom-centre (scale `scale`); the CSV's standRow image is
+    // not drawn by the client. `frame` = the parent page's frame.
     static UnitDisplay* createStand(int unitId,
                                     const std::string& spriteDir,
                                     const std::string& action,
-                                    const ax::Rect& row,
+                                    const layout::LayoutRect& standRow,
+                                    const layout::LayoutRect& charaRow,
+                                    layout::LayoutFrame frame,
                                     float scale,
                                     int rarity);
 
-    // The party/list slot, from `PartyUnitUI::setLayout` 0x1feec78 -> `UnitUI::setLayout` (the card): pedestal, the
-    // STATIC `unit_ills_<id>.png` portrait, the Lv trio on the bottom rim (`setThumLv`) when `showLv` -- the
-    // reinforcement portrait has none -- and `isLeader`'s wordmark at `W*0.5, H - 6` (`setThumLeaderIcon` 0x1feeea0).
+    // The party/list slot, `PartyUnitUI::setLayout` 0x1feec78: pedestal + `unit_ills` portrait + Lv trio + LEADER.
+    // The node's origin is the row's LAYOUT top-left; card-local y grows DOWN in a top-origin frame
+    // (`LayoutFrame{0.0f}`): layout `(u, v)` -> local scene `(u, -v)`; `frame` = the parent page's frame.
     static UnitDisplay* createStandThumb(const UnitView& view,
-                                         const ax::Rect& row,
+                                         const layout::LayoutRect& row,
+                                         layout::LayoutFrame frame,
                                          float scale   = 1.0f,
                                          bool showLv   = true,
                                          bool isLeader = false);
 
-    // The unit-list card, from `UnitUI::setLayout` 0x1ac6d98 -- code, not a CSV row set (the client fetches no rows).
-    // `topLeft` is the card's TOP-LEFT (= the stand's), card-space y growing DOWN; `listIndex` is the 1-based roster
-    // position; the middle element is a VARIANT (status/Lv/No. -- `PROBE_CARD_NO=1`).
+    // The unit-list card, `UnitUI::setLayout` 0x1ac6d98 -- code, no CSV rows. `topLeft` = the card's TOP-LEFT as a
+    // LAYOUT point against `frame` (the caller's page frame); card-local y grows DOWN in the same top-origin
+    // frame as `createStandThumb`.
     static UnitDisplay* createCard(const UnitView& view,
                                    int listIndex,
-                                   const ax::Vec2& topLeft,
+                                   layout::LayoutFrame frame,
+                                   layout::LayoutPoint topLeft,
                                    float scale,
                                    bool active);
 
@@ -64,15 +72,31 @@ public:
     int slot() const { return _slot; }
 
 private:
-    bool initWithHomeDot(int unitId, const std::string& spriteDir, const ax::Rect& row, int slot);
+    bool initWithHomeDot(int unitId,
+                         const std::string& spriteDir,
+                         const layout::LayoutRect& row,
+                         layout::LayoutFrame frame,
+                         int slot);
     bool initWithStand(int unitId,
                        const std::string& spriteDir,
                        const std::string& action,
-                       const ax::Rect& row,
+                       const layout::LayoutRect& standRow,
+                       const layout::LayoutRect& charaRow,
+                       layout::LayoutFrame frame,
                        float scale,
                        int rarity);
-    bool initWithStandThumb(const UnitView& view, const ax::Rect& row, float scale, bool showLv, bool isLeader);
-    bool initWithCard(const UnitView& view, int listIndex, const ax::Vec2& topLeft, float scale, bool active);
+    bool initWithStandThumb(const UnitView& view,
+                            const layout::LayoutRect& row,
+                            layout::LayoutFrame frame,
+                            float scale,
+                            bool showLv,
+                            bool isLeader);
+    bool initWithCard(const UnitView& view,
+                      int listIndex,
+                      layout::LayoutFrame frame,
+                      layout::LayoutPoint topLeft,
+                      float scale,
+                      bool active);
     static std::string standFrameName(int rarity);
     // `getUnitStandImageName`'s small family: `2` = `_small`, `3` = `_small_active` (dispatch byte table at
     // `0x2f38ce6`). The NV / NVP / master-card bases are the open extension.

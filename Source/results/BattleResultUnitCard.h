@@ -14,6 +14,7 @@
 #include "Ss5Motion.h"
 #include "UnitAbilities.h"
 #include "UnitView.h"
+#include "core/UiPlacement.h"  // layout:: value types (the effect anchors are layout points)
 #include "results/BattleResultModel.h"
 
 class UiScene;
@@ -74,7 +75,7 @@ private:
     // @re[0x23913a8] playEndCallback
     void playEndCallback(Ss5MotionT<qresult::Motion>* player);
 
-    Ss5MotionT<qresult::Motion>* spawn(const qresult::Motion* motion, const ax::Vec2& at, const char* what);
+    Ss5MotionT<qresult::Motion>* spawn(const qresult::Motion* motion, layout::LayoutPoint at, const char* what);
     void retire(Ss5MotionT<qresult::Motion>*& player);
     void openLearnReveal(const LearnedAbility& learned);
     void closeLearnReveal();
@@ -137,11 +138,12 @@ private:
     bool _learnLanded                       = false;
     bool _learnIsMagic                      = false;
     float _learnSlide                       = 0.0f;
-    float _learnY = 0.0f;  // the chip's origin: an ORACLE MATCH (the card's unit_lv_num row); the read is open
-    ax::Vec2 _learnTarget;
-    ax::Vec2 _lvupAt;
-    ax::Vec2 _limitAt;
-    ax::Vec2 _bondAt;
+    // The chip's TOP-LEFT y in the card's layout space (the card's unit_lv_num row + the plate row); the read is open.
+    float _learnY = 0.0f;
+    layout::LayoutPoint _learnTarget{};
+    layout::LayoutPoint _lvupAt{};
+    layout::LayoutPoint _limitAt{};
+    layout::LayoutPoint _bondAt{};
 
     // +0x230/+0x248/+0x268, the lists the diff produced
     std::vector<LearnedAbility> _learnQueue;

@@ -11,6 +11,8 @@ Flow::Flow() : _form(&defaultForm())
     _model.reset();
 }
 
+Flow::~Flow() = default;
+
 void Flow::setForm(const std::string& key)
 {
     const Form* f = find(key);
@@ -19,8 +21,9 @@ void Flow::setForm(const std::string& key)
         std::printf("RESULT: unknown form '%s' -- keeping '%s'\n", key.c_str(), _form->key);
         return;
     }
-    _form   = f;
-    _cursor = 0;
+    _form        = f;
+    _cursor      = 0;
+    _currentName = "(none)";
 }
 
 bool Flow::needsUnitExp() const
@@ -42,19 +45,34 @@ bool Flow::needsChallenge() const
 
 Page* Flow::start()
 {
+    _page = startOwned();
+    return _page.get();
+}
+
+std::unique_ptr<Page> Flow::startOwned()
+{
     _cursor = 0;
     if (_form->pages.empty())
+    {
+        _currentName = "(none)";
         return nullptr;
-    _page = new Page(_model, *_form, _form->pages.front().kind);
-    return _page;
+    }
+    auto page    = std::make_unique<Page>(_model, *_form, _form->pages.front().kind);
+    _currentName = page->debugName();
+    return page;
 }
 
 Page* Flow::advance()
 {
-    if (_page == nullptr)
+    if (!_page)
         return nullptr;
-    delete _page;
-    _page = nullptr;
+    _page.reset();
+    _page = advanceOwned();
+    return _page.get();
+}
+
+std::unique_ptr<Page> Flow::advanceOwned()
+{
     for (++_cursor; _cursor < _form->pages.size(); ++_cursor)
     {
         const PageKind kind = _form->pages[_cursor].kind;
@@ -69,17 +87,17 @@ Page* Flow::advance()
             std::printf("RESULT: challenge page skipped -- no un-earned objective (`checkChallengeAvailable`)\n");
             continue;
         }
-        _page = new Page(_model, *_form, kind);
-        return _page;
+        auto page    = std::make_unique<Page>(_model, *_form, kind);
+        _currentName = page->debugName();
+        return page;
     }
+    _currentName = "(none)";
     std::printf("RESULT: sequence complete (%s) -- the exit\n", _form->key);
     return nullptr;
 }
 
 const char* Flow::currentPageName() const
 {
-    if (_page == nullptr)
-        return "(none)";
-    return _page->debugName();
+    return _currentName.c_str();
 }
 }  // namespace result

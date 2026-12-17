@@ -634,6 +634,32 @@ int abilityLimitOwnerState(int abilityId)
 }
 }  // namespace
 
+std::vector<EquipForPassive> equipForPassive(const UnitView& v)
+{
+    // The equipment the passive getters read (the former MainScene.cpp static, moved here so the unit-menu
+    // fold shares ONE reader); the wrapper there keeps the enemy guard -- a monster has no UnitView.
+    std::vector<EquipForPassive> out;
+    for (const UnitEquipSlot& e : v.equip)
+    {
+        if (e.item == nullptr || !e.owned)
+            continue;
+        EquipForPassive f;
+        f.id           = e.item->id;
+        f.category     = e.item->category;
+        f.slot         = e.slot;  // the client's hand ids are the vector's entries 0/1 = our slots 1/2
+        f.isWeapon     = e.item->isWeapon();
+        f.isOneHand    = e.item->isOneHandWeapon();
+        f.twoHandOnly  = e.item->isTwoHandOnlyWeapon();
+        f.twoHandKnown = e.item->twoHandKnown;
+        // the element bytes, positionally: Jn6BbR2P token k is getElemAtk(k+1)'s byte (normalized
+        // 0/1 by the setter), parsed once on the master row (parseEquipResistArrays).
+        for (int i = 0; i < 8; ++i)
+            f.elemAtk[i] = e.item->elemAtk[i];
+        out.push_back(f);
+    }
+    return out;
+}
+
 std::vector<int> setupUnitEquipAbilityList(const UnitView& v, std::set<int>& present, int flags)
 {
     std::vector<int> added;
@@ -717,66 +743,50 @@ int appendEquipAbilityPassive(BattleUnitPassiveList& list, int abilityId)
     return added;
 }
 
-int loadPlayerPassives(BattleState& state)
+int buildUnitPassiveList(const UnitView& v, BattleUnitPassiveList& out)
 {
     int loaded = 0;
-    for (int slot = 1; slot <= 8; ++slot)
+    // `setupItemSkillList` skips a present ability unless `canDuplicateAbility()` 0x1cdaebc, whose whole body is
+    // `ldr w8,[x0,#0x148] ; cmp w8,#1` -- not the `+0x1c8 == 0x31` an earlier comment claimed unchecked.
+    std::set<int> seenAbilityIds;
+    for (const LearnedAbility& la : unitLearnedAbilities(v))
     {
-        BattleUnitState* u = state.playerSlot(slot);
-        if (u == nullptr)
-            break;
-        const UnitView v = unitView(u->unitId);
-        // `setupItemSkillList` skips a present ability unless `canDuplicateAbility()` 0x1cdaebc, whose whole body is
-        // `ldr w8,[x0,#0x148] ; cmp w8,#1` -- not the `+0x1c8 == 0x31` an earlier comment claimed unchecked.
-        std::set<int> seenAbilityIds;
-        for (const LearnedAbility& la : unitLearnedAbilities(v))
+        if (la.magic)
+            continue;  // `getSpecialSkills()` is the special (ability) vector, not the magic one
+        const AbilityPassiveFields f = abilityPassiveFields(la.id);
+        if (!f.found || f.commandType != 1 || f.procTypes.empty())
+            continue;
+        // The ability's own equip requirement gates WHETHER it is in the list at all.
+        if (!equipRequirementMet(f.equipRequirement, v, "learned"))
         {
-            if (la.magic)
-                continue;  // `getSpecialSkills()` is the special (ability) vector, not the magic one
-            const AbilityPassiveFields f = abilityPassiveFields(la.id);
-            if (!f.found || f.commandType != 1 || f.procTypes.empty())
-                continue;
-            // The ability's own equip requirement gates WHETHER it is in the list at all.
-            if (!equipRequirementMet(f.equipRequirement, v, "learned"))
-            {
-                printf("PASSIVE: player %d '%s' learned ability %d requires '%s' -- NOT applied\n", slot,
-                       u->name.c_str(), la.id, f.equipRequirement.c_str());
-                continue;
-            }
-            if (seenAbilityIds.count(la.id) != 0)
-                continue;
-            seenAbilityIds.insert(la.id);
-            const std::vector<std::string> procs  = splitOn(f.procTypes, '@');
-            const std::vector<std::string> params = splitOn(f.params, '@');
-            for (std::size_t i = 0; i < procs.size(); ++i)
-            {
-                BattlePassiveParam param;
-                param.procId             = std::atoi(procs[i].c_str());
-                const std::string& phase = i < params.size() ? params[i] : std::string();
-                for (const std::string& tok : splitOn(phase, ','))
-                    param.params.push_back(tok);
-                param.chance = 100;
-                u->passives.add(param);
-            }
-            printf("PASSIVE: player %d '%s' learned ability %d is command type 1 -> passive proc '%s' params '%s'\n",
-                   slot, u->name.c_str(), la.id, f.procTypes.c_str(), f.params.c_str());
-            ++loaded;
+            printf("PASSIVE: learned ability %d requires '%s' -- NOT applied\n", la.id, f.equipRequirement.c_str());
+            continue;
         }
-        // The equipment share: `setupUnitSkillList` 0x1a5cbf8 runs the learned/level source first and
-        // `setupUnitEquipSkillList` 0x1a5ced0 after it, so these ids join an array already holding the learned ones.
-        unitTick::reportUnported("UnitInfoBase::getEquipMateriaIdList", "0x1dd0ce4");  // the materia second call
-        for (const int id : setupUnitEquipAbilityList(v, seenAbilityIds, userUnitSkillFlags))
-        {
-            const std::size_t before = u->passives.all().size();
-            loaded += appendEquipAbilityPassive(u->passives, id);
-            const std::vector<BattlePassiveParam>& entries = u->passives.all();
-            for (std::size_t k = before; k < entries.size(); ++k)
-                printf("PASSIVE: player %d '%s' equipment ability %d -> entry %zu proc id %d\n", slot, u->name.c_str(),
-                       id, k, entries[k].procId);
-        }
-        // The vision-card share: `setupVisionCardSkillList` 0x1a5d6d8 -> `getVisionCardSkillList` 0x1a5f7a4 ->
-        // `getObjectWithVisionCardId(cardId, level)` 0x133b930: rows at level <= the card's own, as learned does.
+        if (seenAbilityIds.count(la.id) != 0)
+            continue;
+        seenAbilityIds.insert(la.id);
+        loaded += appendEquipAbilityPassive(out, la.id);
+        printf("PASSIVE: learned ability %d is command type 1 -> passive proc '%s' params '%s'\n", la.id,
+               f.procTypes.c_str(), f.params.c_str());
+    }
+    // The equipment share: `setupUnitSkillList` 0x1a5cbf8 runs the learned/level source first and
+    // `setupUnitEquipSkillList` 0x1a5ced0 after it, so these ids join an array already holding the learned ones.
+    unitTick::reportUnported("UnitInfoBase::getEquipMateriaIdList", "0x1dd0ce4");  // the materia second call
+    for (const int id : setupUnitEquipAbilityList(v, seenAbilityIds, userUnitSkillFlags))
+    {
+        const std::size_t before = out.all().size();
+        loaded += appendEquipAbilityPassive(out, id);
+        const std::vector<BattlePassiveParam>& entries = out.all();
+        for (std::size_t k = before; k < entries.size(); ++k)
+            printf("PASSIVE: equipment ability %d -> entry %zu proc id %d\n", id, k, entries[k].procId);
+    }
+    // The vision-card share: `setupVisionCardSkillList` 0x1a5d6d8 -> `getVisionCardSkillList` 0x1a5f7a4 ->
+    // `getObjectWithVisionCardId(cardId, level)` 0x133b930, rows at level <= the card's own. EQUIPPED card only.
+    if (v.visionCardId != 0)
         for (const OwnedCard& c : ownedVisionCards())
+        {
+            if (c.id != v.visionCardId)
+                continue;
             for (const VcLearnRow& r : vcLearnTable())
             {
                 if (r.cardId != c.id || r.level > c.level || r.abilityId == 0)
@@ -786,10 +796,8 @@ int loadPlayerPassives(BattleState& state)
                     continue;
                 if (!equipRequirementMet(cf.equipRequirement, v, "vision card"))
                 {
-                    printf(
-                        "PASSIVE: player %d '%s' vision card %d grants ability %d, which requires '%s' -- NOT "
-                        "applied\n",
-                        slot, u->name.c_str(), c.id, r.abilityId, cf.equipRequirement.c_str());
+                    printf("PASSIVE: vision card %d grants ability %d, which requires '%s' -- NOT applied\n", c.id,
+                           r.abilityId, cf.equipRequirement.c_str());
                     continue;
                 }
                 if (seenAbilityIds.count(r.abilityId) != 0)
@@ -801,24 +809,26 @@ int loadPlayerPassives(BattleState& state)
                     continue;
                 }
                 seenAbilityIds.insert(r.abilityId);
-                const std::vector<std::string> cprocs  = splitOn(cf.procTypes, '@');
-                const std::vector<std::string> cparams = splitOn(cf.params, '@');
-                for (std::size_t i = 0; i < cprocs.size(); ++i)
-                {
-                    BattlePassiveParam param;
-                    param.procId             = std::atoi(cprocs[i].c_str());
-                    const std::string& phase = i < cparams.size() ? cparams[i] : std::string();
-                    for (const std::string& tok : splitOn(phase, ','))
-                        param.params.push_back(tok);
-                    param.chance = 100;
-                    u->passives.add(param);
-                }
-                printf(
-                    "PASSIVE: player %d '%s' vision card %d lv %d grants ability %d -> passive proc '%s' "
-                    "params '%s'\n",
-                    slot, u->name.c_str(), c.id, c.level, r.abilityId, cf.procTypes.c_str(), cf.params.c_str());
-                ++loaded;
+                loaded += appendEquipAbilityPassive(out, r.abilityId);
+                printf("PASSIVE: vision card %d lv %d grants ability %d -> passive proc '%s' params '%s'\n", c.id,
+                       c.level, r.abilityId, cf.procTypes.c_str(), cf.params.c_str());
             }
+        }
+    return loaded;
+}
+
+int loadPlayerPassives(BattleState& state)
+{
+    int loaded = 0;
+    for (int slot = 1; slot <= 8; ++slot)
+    {
+        BattleUnitState* u = state.playerSlot(slot);
+        if (u == nullptr)
+            break;
+        // The id-only form, as before: battle behaviour must not change on an instanceId refinement that
+        // is not verified as needed. The build itself is shared with the unit-menu fold (BattleUnitStatus).
+        const UnitView v = unitView(u->unitId);
+        loaded += buildUnitPassiveList(v, u->passives);
     }
     return loaded;
 }

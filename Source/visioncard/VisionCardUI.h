@@ -10,27 +10,40 @@
 
 #include "MainScene.h"
 #include "HostData.h"
+#include "core/UiPlacement.h"  // layout:: value types + the single y-flip boundary (LayoutFrame, placeNode*)
 
 #include <string>
 
 class VisionCardUI : public ax::Node
 {
 public:
-    // `objectRect` is `UiScene::layoutRect("home_ornament_vision_card_object")` -- Axmol space, where
-    // `origin.y` is the row's BOTTOM edge. `dir` is the visioncard directory holding the card's files
-    // (resolved by the caller; the corpus has four versioned ones).
-    static VisionCardUI* create(const VisionCardState& vc, const ax::Rect& objectRect, const std::string& dir);
-    bool initWith(const VisionCardState& vc, const ax::Rect& objectRect, const std::string& dir);
+    // `objectRect` is the `home_ornament_vision_card_object` row in LAYOUT space (top-left origin, y-down);
+    // `frame` is the parent page's frame (the single y-flip boundary). `dir` is the visioncard directory
+    // holding the card's files (resolved by the caller; the corpus has four versioned ones).
+    static VisionCardUI* create(const VisionCardState& vc,
+                                const layout::LayoutRect& objectRect,
+                                layout::LayoutFrame frame,
+                                const std::string& dir);
+    bool initWith(const VisionCardState& vc,
+                  const layout::LayoutRect& objectRect,
+                  layout::LayoutFrame frame,
+                  const std::string& dir);
 
-    // The card's drawn rect in the caller's (design) space -- the run log's proof line.
-    const ax::Rect& drawnRect() const { return _rect; }
+    // The card's drawn rect in LAYOUT space (top-left origin) -- the run log's proof line.
+    const layout::LayoutRect& drawnRect() const { return _rect; }
     // True when the VC is the anime family (not built yet; the caller reports it).
     bool animeFamily() const { return _anime; }
 
 private:
-    bool buildIllust(const VisionCardState& vc, const ax::Rect& objectRect, const std::string& dir);
-    bool buildAnime(const VisionCardState& vc, const ax::Rect& objectRect, const std::string& dir);
+    bool buildIllust(const VisionCardState& vc,
+                     const layout::LayoutRect& objectRect,
+                     layout::LayoutFrame frame,
+                     const std::string& dir);
+    bool buildAnime(const VisionCardState& vc,
+                    const layout::LayoutRect& objectRect,
+                    layout::LayoutFrame frame,
+                    const std::string& dir);
 
-    ax::Rect _rect;
+    layout::LayoutRect _rect;
     bool _anime = false;
 };

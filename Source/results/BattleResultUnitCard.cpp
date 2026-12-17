@@ -139,22 +139,21 @@ void UnitCard::build()
         return;
     }
 
-    ax::Rect standRect;
-    if (_card->layoutRect(cardRow("stand"), standRect))
+    const auto standRow = _card->resolveRowRect(cardRow("stand"), {0.0f, 0.0f});
+    if (standRow.has_value())
     {
         _card->setRowVisible(cardRow("stand"), false);
-        if (auto* stand = UnitDisplay::createStandThumb(
-                _view, {standRect.origin.x, standRect.origin.y, standRect.size.width, standRect.size.height}, 1.0f,
-                /*showLv=*/false))
+        // The card's origin is the stand row's layout top-left; the flip lives in UnitDisplay's placement.
+        if (auto* stand = UnitDisplay::createStandThumb(_view, *standRow, _card->frame(), 1.0f, /*showLv=*/false))
             _card->addChild(stand, 1);
     }
-    _lvupAt = {standRect.origin.x + 74.0f, standRect.origin.y + standRect.size.height - 142.0f};
+    const layout::LayoutRect standBox = standRow.value_or(layout::LayoutRect{});
+    _lvupAt                           = {standBox.x + 74.0f, standBox.y + 142.0f};
 
-    if (ax::Rect limitRect; _card->layoutRect(cardRow("limit_gauge"), limitRect))
-        _limitAt = {limitRect.origin.x + limitRect.size.width * 0.5f + 13.0f,
-                    limitRect.origin.y + limitRect.size.height};
-    if (ax::Rect bondRect; _card->layoutRect(cardRow("bonds_rate"), bondRect))
-        _bondAt = {bondRect.origin.x + bondRect.size.width * 0.5f, bondRect.origin.y};
+    if (const auto limitRow = _card->resolveRowRect(cardRow("limit_gauge"), {0.0f, 0.0f}))
+        _limitAt = {limitRow->x + limitRow->w * 0.5f + 13.0f, limitRow->y};
+    if (const auto bondRow = _card->resolveRowRect(cardRow("bonds_rate"), {0.0f, 0.0f}))
+        _bondAt = {bondRow->x + bondRow->w * 0.5f, bondRow->y + bondRow->h};
 
     _card->setRowText(cardRow("unit_name"), _view.master.hasEn ? _view.master.nameEn : std::to_string(_view.id));
     _card->setRowText(cardRow("unit_lv_num"), std::to_string(_lv));
@@ -170,10 +169,9 @@ void UnitCard::build()
     {
         _card->setRowVisible(cardRow("job_label"), false);
         _card->setRowVisible(cardRow("job_name"), false);
-        ax::Rect roleRow;
-        if (_card->layoutRect(cardRow("role"), roleRow))
+        if (const auto roleRow = _card->resolveRowRect(cardRow("role"), {0.0f, 0.0f}))
         {
-            float x = roleRow.origin.x;
+            float x = roleRow->x;
             for (const std::string& icon : roleIcons)
             {
                 auto* sp = ax::Sprite::createWithSpriteFrameName(icon);
@@ -186,8 +184,7 @@ void UnitCard::build()
                                {{"logical", icon}, {"kind", "sprite_frame"}});
                     continue;
                 }
-                sp->setAnchorPoint({0.0f, 0.5f});
-                sp->setPosition({x, roleRow.origin.y + roleRow.size.height * 0.5f});
+                layout::placeNodeAnchor(sp, _card->frame(), {x, roleRow->y + roleRow->h * 0.5f}, {0.0f, 0.5f});
                 _card->addChild(sp, 3);
                 x += sp->getContentSize().width + 4.0f;
             }
@@ -383,13 +380,14 @@ void UnitCard::state2LearnReveal()
         if (_learnSlide < 640.0f)
         {
             if (_learnChip != nullptr)
-                _learnChip->setPosition({std::max(0.0f, 640.0f - _learnSlide), _learnY});
+                layout::placeNodeAnchor(_learnChip, _card->frame(), {std::max(0.0f, 640.0f - _learnSlide), _learnY},
+                                        {0.0f, 1.0f});
             return;
         }
         _learnSlide  = 640.0f;
         _learnLanded = true;
         if (_learnChip != nullptr)
-            _learnChip->setPosition({0.0f, _learnY});
+            layout::placeNodeAnchor(_learnChip, _card->frame(), {0.0f, _learnY}, {0.0f, 1.0f});
         _learnClip =
             spawn(_learnIsMagic ? &qresult::kquest_unit_newmagic_anime : &qresult::kquest_unit_newability_anime,
                   _learnTarget, _learnIsMagic ? "new-magic" : "new-ability");
@@ -669,7 +667,7 @@ void UnitCard::playEndCallback(Ss5MotionT<qresult::Motion>* player)
         _paused = false;
 }
 
-Ss5MotionT<qresult::Motion>* UnitCard::spawn(const qresult::Motion* motion, const ax::Vec2& at, const char* what)
+Ss5MotionT<qresult::Motion>* UnitCard::spawn(const qresult::Motion* motion, layout::LayoutPoint at, const char* what)
 {
     if (motion == nullptr || _effectLayer == nullptr || _card == nullptr)
         return nullptr;
@@ -679,7 +677,8 @@ Ss5MotionT<qresult::Motion>* UnitCard::spawn(const qresult::Motion* motion, cons
         std::printf("RESULT: card %d %s motion '%s' could NOT be built\n", _slot, what, motion->name);
         return nullptr;
     }
-    const ax::Vec2 world = _card->convertToWorldSpace(at);
+    // The anchor is a LAYOUT point; the world conversion is scene-space, so convert once here.
+    const ax::Vec2 world = _card->convertToWorldSpace(layout::toScenePoint(at, _card->frame()));
     player->setPosition(_effectLayer->convertToNodeSpace(world));
     // `addPlayer`'s layer is the card's slot (`param_2`); a higher card's effect sits above.
     _effectLayer->addChild(player, 1000 + _slot);
@@ -696,16 +695,15 @@ void UnitCard::retire(Ss5MotionT<qresult::Motion>*& player)
 }
 
 // The chip is a unit widget (UnitBondsLearnPlate); the page owns the sequence and supplies its origin:
-// the layer's card-top (the level row - 3) + the plate row + the node's measured lift (kMeasuredLift).
+// the card's `unit_lv_num` row top + the plate row + the node's measured lift (kMeasuredLift), layout y-down.
 void UnitCard::openLearnReveal(const LearnedAbility& learned)
 {
     closeLearnReveal();
     _learnTarget = _lvupAt;
     _learnY      = 0.0f;
-    if (ax::Rect lvRow; _card->layoutRect(cardRow("unit_lv_num"), lvRow))
-        _learnY = (lvRow.origin.y + lvRow.size.height) - UnitBondsLearnPlate::kDesignH -
-                  2.0f * UnitBondsLearnPlate::kPlateRowY + UnitBondsLearnPlate::kMeasuredLift;
-    _learnChip = UnitBondsLearnPlate::create(learned, {0.0f, _learnY});
+    if (const auto lvRow = _card->resolveRowRect(cardRow("unit_lv_num"), {0.0f, 0.0f}))
+        _learnY = lvRow->y + 2.0f * UnitBondsLearnPlate::kPlateRowY - UnitBondsLearnPlate::kMeasuredLift;
+    _learnChip = UnitBondsLearnPlate::create(learned, {0.0f, _learnY}, _card->frame());
     if (_learnChip == nullptr)
     {
         logx::emit(logx::Cat::Content, logx::Level::Error, "content.missing",
@@ -715,15 +713,15 @@ void UnitCard::openLearnReveal(const LearnedAbility& learned)
     }
     // Above every card row (the CSV's z runs to 26); the client draws the chip on the GameLayer.
     _card->addChild(_learnChip, 100);
-    _learnChip->setPosition({640.0f, _learnY});
+    layout::placeNodeAnchor(_learnChip, _card->frame(), {640.0f, _learnY}, {0.0f, 1.0f});
     std::printf("RESULT: card %d learn chip origin y %.0f (unit_lv_num row + the plate row)\n", _slot, _learnY);
 
     // 0x238fc24: `mission_result_unit_exp_bg`'s x + 550, y + 84 + H_SPANE*slot -- the card is already at
     // the slot here, so the term is 0. The row's top is its design y=0.
     _learnTarget  = _lvupAt;
     _learnIsMagic = learned.magic;
-    if (ax::Rect bgRect; _card->layoutRect(cardRow("bg"), bgRect))
-        _learnTarget = {bgRect.origin.x + 550.0f, bgRect.origin.y + bgRect.size.height - 84.0f};
+    if (const auto bgRow = _card->resolveRowRect(cardRow("bg"), {0.0f, 0.0f}))
+        _learnTarget = {bgRow->x + 550.0f, bgRow->y + 84.0f};
     _learnSlide  = 0.0f;
     _learnLanded = false;
     _paused      = true;
