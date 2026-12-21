@@ -1,5 +1,7 @@
 # Brave Reverie
 
+[![lint](https://github.com/TBMonkey/BraveReverie/actions/workflows/lint.yml/badge.svg)](https://github.com/TBMonkey/BraveReverie/actions/workflows/lint.yml)
+
 An Axmol-native rewrite of FINAL FANTASY BRAVE EXVIUS (WW).
 
 **Status: under heavy development.** It draws its layouts, tables and animation from the game's own data,

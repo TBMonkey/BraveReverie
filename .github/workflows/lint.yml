@@ -1,0 +1,68 @@
+# Source lint for the published tree: the CI twin of the two local standing rows (format
+# (clang-format), encoding (no BOM)), in the shape axmol's own source-tidy.yml takes -- a dirty
+# tree fails the job, and the patch goes to the reviewer as an artifact.
+#
+# Three decisions worth the reader's time:
+#
+# 1. Version match. The formatter version tracks the local gate's; a mismatch between CI and local
+#    is the classic failure mode (CI flags code you just formatted locally). ubuntu-24.04 ships
+#    clang-format 16/17/18, so the runner installs from PyPI at the same major.minor as the local
+#    gate; when the local side moves, move the pin here.
+# 2. The scope is the local gate's, exactly: Source/** minus the vendored ss5/ tree (kept
+#    byte-identical to upstream on purpose -- PROVENANCE.md), over .cpp/.h/.hpp/.cc.
+# 3. Triggers. pull_request covers the mirror's PR inbox; push to main verifies what actually
+#    shipped, because the mirror's main is a generated snapshot chain, not a development branch.
+
+name: lint
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  source:
+    name: source (format + BOM)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Formatter (PyPI pin; a venv is the honest way past PEP 668)
+        run: |
+          python3 -m venv /tmp/cf
+          /tmp/cf/bin/pip install --quiet clang-format==23.1.8
+          /tmp/cf/bin/clang-format --version
+
+      - name: File set (Source minus vendored ss5)
+        run: |
+          find Source -type f \( -name '*.cpp' -o -name '*.h' -o -name '*.hpp' -o -name '*.cc' \) \
+            -not -path 'Source/ss5/*' -print0 | sort -z > /tmp/files.z
+          tr '\0' '\n' < /tmp/files.z | wc -l
+
+      - name: No UTF-8 BOM (the engine's rule; a BOM breaks GCC precompiled headers)
+        run: |
+          bad=0
+          while IFS= read -r -d '' f; do
+            if head -c3 "$f" | cmp -s - <(printf '\xef\xbb\xbf'); then
+              echo "::error file=$f::UTF-8 BOM"
+              bad=1
+            fi
+          done < /tmp/files.z
+          exit $bad
+
+      - name: clang-format (non-mutating; the repo's own .clang-format)
+        run: |
+          if ! xargs -0 -r -a /tmp/files.z /tmp/cf/bin/clang-format --style=file:.clang-format --dry-run -Werror; then
+            xargs -0 -r -a /tmp/files.z /tmp/cf/bin/clang-format --style=file:.clang-format -i
+            git --no-pager diff > clang-format.patch
+            echo "::error::clang-format drift -- the patch is in the clang-format.patch artifact"
+            exit 1
+          fi
+
+      - name: The drift patch (on failure)
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: clang-format.patch
+          path: clang-format.patch
