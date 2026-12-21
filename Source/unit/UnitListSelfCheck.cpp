@@ -14,6 +14,7 @@
 #include "unit/BeastData.h"
 
 #include <cstdio>
+#include <cstdlib>
 
 namespace
 {
@@ -1993,11 +1994,34 @@ void rosterBuildStores(RosterStores& stores, const std::vector<UnitInfoEntry>& e
 }
 }  // namespace
 
+namespace
+{
+// setenv/unsetenv are POSIX-only; MSVC's _putenv_s removes a variable when the value is empty
+// (Microsoft Learn, _putenv_s). Same shape as apppaths::setEnv in app/AppPaths.cpp.
+void clearEnv(const char* name)
+{
+#if defined(_WIN32)
+    _putenv_s(name, "");
+#else
+    unsetenv(name);
+#endif
+}
+
+void setEnvValue(const char* name, const char* value)
+{
+#if defined(_WIN32)
+    _putenv_s(name, value);
+#else
+    setenv(name, value, 1);
+#endif
+}
+}  // namespace
+
 int unitFilterCheck()
 {
     const char* savedLevel = std::getenv("PROBE_UNIT_LEVEL");
     if (savedLevel != nullptr)
-        unsetenv("PROBE_UNIT_LEVEL");  // the probe reads roster levels as authored, never the dev override
+        clearEnv("PROBE_UNIT_LEVEL");  // the probe reads roster levels as authored, never the dev override
     printf("UNITFILTER: roster consumer over the live projection (%lld roster row(s))\n", playerState().unitRowCount());
     const auto& rows = playerState().listRows["UserUnitInfo"];
     std::vector<std::optional<UnitMasterRow>> masters;
@@ -2163,7 +2187,7 @@ int unitFilterCheck()
             checkU("unitfilter: trust arms answer on the fixture-zero equivalence", t.refused == 0);
     }
     if (savedLevel != nullptr)
-        setenv("PROBE_UNIT_LEVEL", savedLevel, 1);
+        setEnvValue("PROBE_UNIT_LEVEL", savedLevel);
     printf("UNITFILTER: %d failure(s)\n", g_fail);
     return g_fail;
 }
