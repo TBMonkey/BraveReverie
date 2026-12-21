@@ -1900,8 +1900,10 @@ bool UiScene::setRowFrame(const std::string& rowName, const std::string& frame)
             {
                 // A size-changing swap stays centred: 336x132 active over a 320x116 tile at (x-8, y-8) (`setUnitPanel`
                 // 0x1af4fdc..0x1af503c); `off` 321x116 at (x,y) -> (-0.5, 0).
-                const auto r = _rects.find(rowName);
-                if (r != _rects.end())
+                const auto r       = _rects.find(rowName);
+                const auto specIt  = _cfg.spriteSpecs.find(rowName);
+                const bool natural = specIt != _cfg.spriteSpecs.end() && specIt->second.naturalSize;
+                if (r != _rects.end() && !natural)
                 {
                     const layout::LayoutRect& lr = r->second;
                     const Size drawn(s->getContentSize().width * s->getScaleX(),
@@ -2279,8 +2281,6 @@ bool UiScene::setPressGraphic(const std::string& rowName, bool down)
 
 void UiScene::playButtonSe(const std::string& rowName) const
 {
-    if (_buttonSe.empty())
-        return;
     const auto it          = _rowSe.find(rowName);
     const std::string& cue = it != _rowSe.end() ? it->second : _buttonSe;
     if (cue.empty())
@@ -2474,6 +2474,8 @@ std::string UiScene::handleTouchAt(layout::LayoutPoint p)
         }
         // inert row: the rect is not a control, so the walk keeps looking underneath.
     }
+    if (_ruleClaimed && !_cfg.pointerRuleLabel.empty())
+        return _cfg.pointerRuleLabel;
     return std::string();
 }
 

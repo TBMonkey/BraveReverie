@@ -9,9 +9,7 @@
 
 #include "party/UnitMenuScene.h"
 
-#include "battle/BattleDamageDisplay.h"
 #include "battle/BattleUnitStatus.h"
-#include "core/BitmapNumber.h"
 #include "core/ClientText.h"
 #include "core/Log.h"
 #include "core/Resolution.h"
@@ -20,10 +18,10 @@
 #include "party/PrepUi.h"
 #include "res/ResourceProvider.h"
 #include "unit/UnitDisplay.h"
+#include "unit/UnitStatRows.h"
 
 #include <algorithm>
 #include <cstdio>
-#include <cstdlib>
 #include <string>
 
 namespace
@@ -89,25 +87,6 @@ ax::Sprite* addLabelSprite(UiScene* ui, const std::string& row, const char* fram
     return spr;
 }
 
-// A number row's bitmap label, re-pointed at its value (UiScene built it with "0" via `cfg.numberRows`).
-void setNumber(UiScene* ui, const std::string& row, long long value)
-{
-    if (ax::Node* n = ui->firstNode(row))
-        if (auto* bmp = dynamic_cast<BitmapNumber*>(n))
-        {
-            bmp->setString(std::to_string(value));
-            return;
-        }
-    printf("UNITMENU: %s - no bitmap number row built\n", row.c_str());
-}
-
-// `GameUtils::setAnimeFlashing` 0x19df4f4: RepeatForever(Delay 1.0, FadeOut 0.6, FadeIn 0.3). A fresh
-// instance per target so each runs alone; all are built in one frame, so arrow + glyphs share one phase.
-ax::FiniteTimeAction* flashAction()
-{
-    return ax::RepeatForever::create(ax::Sequence::create(ax::DelayTime::create(1.0f), ax::FadeOut::create(0.6f),
-                                                          ax::FadeIn::create(0.3f), nullptr));
-}
 }  // namespace
 
 UnitMenuScreen::UnitMenuScreen(int slot, UnitView view, bool leader, layout::LayoutRect standRect, int deckNo)
@@ -165,7 +144,7 @@ void UnitMenuScreen::build(UiSlotHost& host)
                       {"unit_lv_number", 6},
                       {"unit_max_lv_number", 0}};
     // `deferred`, not `hidden`: a hidden row never reaches `_rects` (UiScene skips registerNode), and the
-    // delta loop below needs each row's rect to place its own BitmapNumber at the row's bottom-right.
+    // shared delta block places each mini BitmapNumber off the row's rect (UnitStatRows).
     cfg.deferred = {"unit_status_up_mini_hp_number",     "unit_status_up_mini_mp_number",
                     "unit_status_up_mini_attack_number", "unit_status_up_mini_defense_number",
                     "unit_status_up_mini_magic_number",  "unit_status_up_mini_mnd_number"};
@@ -179,7 +158,7 @@ void UnitMenuScreen::build(UiSlotHost& host)
         cfg.rowYOffset["unit_menu_leader_skill_name"]   = -110.0f;
         cfg.rowYOffset["unit_menu_leader_skill_dec"]    = -110.0f;
     }
-    // Exp bar draws FULL (no exp-curve data yet; AX-246a covers partial fill); gauge z sits over the bar.
+    // The gauge (z 1) sits over the exp bar; the bar's fill is the shared rule -- unitstats::drawLevelExpBar.
     cfg.zRows["unit_exp_gauge"] = 1;
     // Both names are createStringLabelList: adjustFontSize (24->19 row font / 16 explicit ->11), align 4,
     // left-middle of the row box, shadow=1 -- the default path drew 24 bottom-left (the misalignment defect).
@@ -307,58 +286,18 @@ void UnitMenuScreen::build(UiSlotHost& host)
 
     // The six totals + the add-delta minis (AX-244a): setUnitStatusReviseValue 0x19debac -- number via
     // getUnitStatusReviseLabel 0x19dece4, arrow via getUnitStatusReviseArrow 0x19df078, text = abs(value).
-    const UnitStatusTotals totals   = unitMenuStatusTotals(_view);
-    constexpr const char* kStats[6] = {"hp", "mp", "attack", "defense", "magic", "mnd"};
-    for (int i = 0; i < 6; ++i)
-    {
-        setNumber(_ui, std::string("unit_status_") + kStats[i] + "_number", totals.total[i]);
-        const std::string mini = std::string("unit_status_up_mini_") + kStats[i];
-        if (totals.add[i] == 0)
-        {
-            _ui->setRowVisible(mini, false);
-            continue;
-        }
-        _ui->setRowVisible(mini, true);
-        // Font 1 green >0 / 2 red <0 (the rate-up-limit font 0x2e is NOT modelled -- gap AX-246a/116);
-        // arrow + number flash via setAnimeFlashing 0x19df4f4, one fresh action per target, same phase.
-        const auto rr = _ui->resolveRowRect(mini + "_number", {});
-        if (!rr.has_value())
-        {
-            logx::emit(logx::Cat::Content, logx::Level::Error, "content.missing",
-                       logx::fmt("UNITMENU: %s_number has no rect - the bonus number is not drawn", mini.c_str()),
-                       {{"logical", mini + "_number"}, {"kind", "layout_row"}});
-            continue;
-        }
-        auto* bmp = BitmapNumber::create(BattleDamageDisplay::fontPath(totals.add[i] > 0 ? 1 : 2),
-                                         std::to_string(std::llabs(totals.add[i])));
-        if (bmp == nullptr)
-        {
-            logx::emit(logx::Cat::Content, logx::Level::Error, "content.missing",
-                       logx::fmt("UNITMENU: %s_number - the font did not load, no bonus number", mini.c_str()),
-                       {{"logical", mini + "_number"}, {"kind", "font"}});
-            continue;
-        }
-        // The client anchors TOP_RIGHT of the row; the row is 14 high and the glyph 14, so bottom-right == it.
-        layout::placeNodeAnchor(bmp, _ui->frame(), {rr->x + rr->w, rr->y + rr->h}, ax::Vec2(1.0f, 0.0f));
-        _ui->addChild(bmp, 0);  // z 0 with the rows
-        if (ax::Node* arrow = _ui->firstNode(mini))
-            arrow->runAction(flashAction());
-        for (auto* c : bmp->getChildren())
-            if (auto* sp = dynamic_cast<ax::Sprite*>(c))
-                sp->runAction(flashAction());
-    }
-    setNumber(_ui, "unit_lv_number", _view.inst.lv);
+    const UnitStatusTotals totals = unitMenuStatusTotals(_view);
+    unitstats::drawStatusBlock(_ui, totals, unitstats::MiniAnchor::TopRight, "UNITMENU");
+    unitstats::setNumberText(_ui, "unit_lv_number", std::to_string(_view.inst.lv), "UNITMENU");
     // `unit_max_lv_number` = "/" + IntToString(maxLv), font 0 (unit_num12): its glyph set carries '/'.
-    if (ax::Node* n = _ui->firstNode("unit_max_lv_number"))
-        if (auto* bmp = dynamic_cast<BitmapNumber*>(n))
-            bmp->setString("/" + std::to_string(_view.master.maxLv));
-        else
-            printf("UNITMENU: unit_max_lv_number - no bitmap number row built\n");
+    unitstats::setNumberText(_ui, "unit_max_lv_number", "/" + std::to_string(_view.master.maxLv), "UNITMENU");
     // `unit_max_lv_number` is the one number row the client anchors BOTTOM_LEFT (0x26aaa6c), not the others'
     // BOTTOM_RIGHT: re-point it at its row's bottom-left after the build.
     if (ax::Node* n = _ui->firstNode("unit_max_lv_number"))
         if (const auto rr = _ui->resolveRowRect("unit_max_lv_number", {}); rr.has_value())
             layout::placeNodeAnchor(n, _ui->frame(), {rr->x, rr->y + rr->h}, ax::Vec2(0.0f, 0.0f));
+    unitstats::drawLevelExpBar(_ui, _view.inst.lv, _view.master.maxLv, _view.inst.exp,
+                               needUnitExpByUnitId(_view.id, _view.inst.lv + 1), "UNITMENU");
 
     // touchEnded 0x26a9840: status panel / leader frame / current card open the detail. Added BEFORE the
     // button loop: later targets win the hit order, so the buttons keep priority.

@@ -71,6 +71,13 @@ no level defers it by name.
 account or an older save. Found live, not theorised -- a Lv-1 fixture reply applied to the Lv-80 roster wrote
 `80 -> 2` before the guard existed.
 
+## The favorite command (2026-12-17)
+
+`applyUnitFavorite(slotDir, UnitFavoriteCommand{instanceId, favorite}, commit)` mirrors the reply half of
+`UnitFavoriteRequest`: validates `.readonly`, the roster instance and 0/1, writes `roster[].favourite` bool,
+commits atomically. `UnitDetailScreen` calls it when leaving with a changed favorite and mirrors the reply in
+`PlayerState` only when the authority accepts.
+
 ## Not here yet
 
 `session.json` (in-battle state), migrations, `ext`, and the shared rule table are `authority.md` §3/§5/§11.

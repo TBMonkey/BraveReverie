@@ -70,6 +70,16 @@
 #include "results/BattleResultPage.h"
 #include "results/BattleResultProbe.h"  // PROBE_MODE=result: the result forms and their pack state
 #include "equip/EquipSelfCheck.h"       // PROBE_MODE=equipcheck: the gear record + store fixture
+#include "gacha/GachaSelfCheck.h"       // PROBE_MODE=gachacheck: the gacha banner fixture + parser selfcheck
+#include "gacha/GachaTopScreen.h"       // PROBE_MODE=gacha: GachaTopScene (700) banner list screen
+#include "gacha/GachaDetailScreen.h"    // PROBE_MODE=gachadetail: base GachaDetailScene (no client scene id)
+#include "gacha/GachaConfirmScreen.h"   // PROBE_MODE=gachaconfirm: base GachaConfirmScene (no client scene id)
+#include "gacha/GachaEffectScreen.h"    // PROBE_MODE=gachaeffect: GachaEffectScene (703) effect screen
+#include "gacha/GachaUnitGetScreen.h"   // PROBE_MODE=gachaunitget: UnitGetScene reveal screen (§2g)
+#include "gacha/GachaData.h"            // Stage 5 route: load the labelled gacha fixture app-side
+#include "gacha/GachaPull.h"            // PROBE_MODE=gachapull: banner-1 pull pure logic (Stage 4)
+#include "gacha/GachaFlow.h"            // PROBE_MODE=gachaflow: the wave-5 flow session (§2h)
+#include "state/Wallet.h"               // gacha flow's slot resolver (PROBE_GACHA_SAVE -> PROBE_SLOT_DIR)
 #include "core/UiNavSelfCheck.h"        // PROBE_MODE=navcheck: the screen-runtime spine's fixture
 #include "results/BattleResultReply.h"
 #include "HostData.h"     // the data layer: session, player state, UI text, unit index, party
@@ -608,7 +618,7 @@ static constexpr const char* kAppVersionName = "0.1";
 static constexpr int kAppVersionBuild        = 0;
 
 // Cadence 5/90: the reference timeline spans the effect's whole life (content 1..58, peak 24 on cure2_front),
-// so a 10-frame stride cannot resolve where OUR fade lands. PROBE_CAPTURE_EVERY / PROBE_CAPTURE_MAX override.
+// so a 10-frame stride cannot resolve where OUR fade lands. EVERY = stride; MAX = capture COUNT cap (§2h).
 static constexpr int kCaptureEvery = 5;
 static constexpr int kCaptureMax   = 90;
 
@@ -1094,21 +1104,28 @@ static std::string seDir()
 
 // `cue` empty = the cue is not sourced yet; the recovered route is still printed, and nothing is faked.
 // Declared in MainScene.h: the battle UI's cued-command change is its second consumer (cue 86).
-void playRecoveredSe(const char* button, const char* cue, const char* chain)
+ax::AudioId playRecoveredSe(const char* button, const char* cue, const char* chain)
 {
     const char* env     = std::getenv("PROBE_SE");
     const std::string f = (env && *env) ? std::string(env)
                                         : (cue && *cue ? res::file(seDir(), std::string(cue) + ".ogg") : std::string());
     if (!f.empty() && FileUtils::getInstance()->isFileExist(f))
     {
-        const float gain = masterVolume() * otherGain() * seGain(cue);
-        ax::AudioEngine::play2d(f, false, gain);
+        const float gain     = masterVolume() * otherGain() * seGain(cue);
+        const ax::AudioId id = ax::AudioEngine::play2d(f, false, gain);
         printf("SE:     %-18s %-24s %s  -> %s (volume %.2f = master %.2f x others %.2f x cue %.2f)\n", button, cue,
                chain, f.c_str(), gain, masterVolume(), otherGain(), seGain(cue));
-        return;
+        return id;
     }
     printf("SE:     %-18s %-24s %s  -> %s\n", button, cue && *cue ? cue : "(no cue)", chain,
            f.empty() ? "not sourced" : (f + " not found").c_str());
+    return ax::AudioEngine::INVALID_AUDIO_ID;
+}
+
+void stopRecoveredSe(ax::AudioId id)
+{
+    if (id != ax::AudioEngine::INVALID_AUDIO_ID)
+        ax::AudioEngine::stop(id);
 }
 
 // The decide SE, read at the branch: MissionBattleManager::touchEndedChild 0x1afabbc tests the touched element's
@@ -1216,6 +1233,20 @@ static constexpr float kUnitMenuCloseDelay = 0.080f;
 
 // ---- the home screen's one builder, OUTSIDE both line guards. `UiScreenRouter` owns the top-level screens;
 // these two adapters keep the existing layout builders while routing Title/Home/Vortex/UnitTop through it.
+struct MainScene::ProbeDrive
+{
+    std::vector<layout::LayoutPoint> seq;
+    std::vector<int> at;  // PROBE_TOUCH_AT frames; empty = 12 + 2*i
+    int idx     = -1;
+    bool parsed = false;
+};
+MainScene::ProbeDrive& MainScene::probeDrive()
+{
+    if (_probeDrive == nullptr)
+        _probeDrive = std::make_unique<ProbeDrive>();
+    return *_probeDrive;
+}
+
 struct MainScene::RouterScreen : public UiScreen
 {
     MainScene* _owner;
@@ -1225,8 +1256,17 @@ struct MainScene::RouterScreen : public UiScreen
     UiScene* _ui    = nullptr;
     ax::Node* _flow = nullptr;
     std::unique_ptr<UnitTopScreen> _unitTopScreen;
-    std::unique_ptr<UnitMenuScreen> _unitMenuScreen;      // the pushed submenu, when open
-    std::unique_ptr<UnitDetailScreen> _unitDetailScreen;  // the pushed detail page, when open
+    std::unique_ptr<GachaTopScreen> _gachaTopScreen;  // RouteScreen::Gacha: GachaTopScene (700)
+    std::unique_ptr<GachaDetailScreen>
+        _gachaDetailScreen;  // RouteScreen::GachaDetail: base detail (no client scene id)
+    std::unique_ptr<GachaConfirmScreen>
+        _gachaConfirmOverlay;                 // the MODAL confirm over Detail (gacha-polish); open/close add/remove it
+    UiSlotHost* _gachaConfirmHost = nullptr;  // the rack pointer, stable for the route's lifetime
+    bool _pendingConfirmClose     = false;    // Back requested inside the modal's callback: defer to tick()
+    std::unique_ptr<GachaEffectScreen> _gachaEffectScreen;    // RouteScreen::GachaEffect: GachaEffectScene (703), §2f
+    std::unique_ptr<GachaUnitGetScreen> _gachaUnitGetScreen;  // RouteScreen::GachaUnitGet: UnitGetScene reveal, §2g
+    std::unique_ptr<UnitMenuScreen> _unitMenuScreen;          // the pushed submenu, when open
+    std::unique_ptr<UnitDetailScreen> _unitDetailScreen;      // the pushed detail page, when open
     UiSlotHost* _unitMenuHost = nullptr;
     // Unit-route transitions: menu open/close are fixed-delay cuts; detail open/back are the client's
     // changeScene scrim (layer-107 black rect, 0.2 s in/out, swap under full cover). Not a per-slot fade.
@@ -1256,10 +1296,7 @@ struct MainScene::RouterScreen : public UiScreen
     // wait and an immediate unfaded pop -- no scrim, the page beneath stays.
     bool _pendingMenuClose  = false;
     float _menuCloseElapsed = 0.0f;
-    // PROBE_TOUCH drive state for this route's screens (the unit-top page is not `_ui`).
-    std::vector<layout::LayoutPoint> _probeSeq;
-    int _probeSeqIdx      = -1;
-    bool _probeParsed     = false;
+    // PROBE_TOUCH drive state lives on MainScene::probeDrive() (survives route changes, §2h).
     bool _allowInput      = true;
     bool _introOpen       = false;
     ax::Node* _introPages = nullptr;
@@ -1280,6 +1317,14 @@ struct MainScene::RouterScreen : public UiScreen
             return "vortex";
         case RouteScreen::UnitTop:
             return "unit-top";
+        case RouteScreen::Gacha:
+            return "gacha";
+        case RouteScreen::GachaDetail:
+            return "gacha-detail";
+        case RouteScreen::GachaEffect:
+            return "gacha-effect";
+        case RouteScreen::GachaUnitGet:
+            return "gacha-unitget";
         }
         return "route";
     }
@@ -1295,6 +1340,14 @@ struct MainScene::RouterScreen : public UiScreen
             return 601;
         case RouteScreen::UnitTop:
             return 200;
+        case RouteScreen::Gacha:
+            return 700;
+        case RouteScreen::GachaDetail:
+            return 0;  // no client scene id; host probe-local (§2d.1)
+        case RouteScreen::GachaEffect:
+            return 703;  // GachaEffectScene (§2a/§2f)
+        case RouteScreen::GachaUnitGet:
+            return 0;  // no client scene id; host probe-local (§2g.1)
         }
         return 0;
     }
@@ -1309,9 +1362,9 @@ struct MainScene::RouterScreen : public UiScreen
             host.chrome().slideOutHeader();
             host.chrome().slideOutFooter();
         }
-        else if (_kind == RouteScreen::UnitTop)
+        else if (_kind == RouteScreen::UnitTop || _kind == RouteScreen::Gacha || _kind == RouteScreen::GachaDetail)
         {
-            // UnitTop updates the existing shared header/footer (setHeader/update + setFooter) rather than
+            // UnitTop/Gacha update the existing shared header/footer (setHeader/update + setFooter) rather than
             // rebuilding them; all that leaves Home here is the ticker.
             host.chrome().clearTicker();
         }
@@ -1384,6 +1437,22 @@ struct MainScene::RouterScreen : public UiScreen
             buildUnitTop(host);
             _owner->_input->setInitialized(true);
             break;
+        case RouteScreen::Gacha:
+            buildGachaRoute(host);
+            _owner->_input->setInitialized(true);
+            break;
+        case RouteScreen::GachaDetail:
+            buildGachaDetailRoute(host);
+            _owner->_input->setInitialized(true);
+            break;
+        case RouteScreen::GachaEffect:
+            buildGachaEffectRoute(host);
+            _owner->_input->setInitialized(true);
+            break;
+        case RouteScreen::GachaUnitGet:
+            buildGachaUnitGetRoute(host);
+            _owner->_input->setInitialized(true);
+            break;
         }
     }
 
@@ -1411,6 +1480,32 @@ struct MainScene::RouterScreen : public UiScreen
         {
             _unitTopScreen->teardown(host);
             _unitTopScreen.reset();
+        }
+        if (_gachaTopScreen != nullptr)
+        {
+            _gachaTopScreen->teardown(host);
+            _gachaTopScreen.reset();
+        }
+        if (_gachaDetailScreen != nullptr)
+        {
+            _gachaDetailScreen->teardown(host);
+            _gachaDetailScreen.reset();
+        }
+        if (_gachaConfirmOverlay != nullptr)
+        {
+            _gachaConfirmOverlay->teardown(host);
+            _gachaConfirmOverlay.reset();
+        }
+        _pendingConfirmClose = false;
+        if (_gachaEffectScreen != nullptr)
+        {
+            _gachaEffectScreen->teardown(host);
+            _gachaEffectScreen.reset();
+        }
+        if (_gachaUnitGetScreen != nullptr)
+        {
+            _gachaUnitGetScreen->teardown(host);
+            _gachaUnitGetScreen.reset();
         }
         if (_kind == RouteScreen::UnitTop && _owner->_unitTop == host.peek(3))
             _owner->_unitTop = nullptr;
@@ -1475,13 +1570,15 @@ struct MainScene::RouterScreen : public UiScreen
     {
         _allowInput          = on;
         const bool effective = on && !(_kind == RouteScreen::Home && _introOpen);
+        // gacha-polish: while the confirm modal is open it owns the input; Detail and the footer stay gated.
+        const bool modalOpen = _gachaConfirmOverlay != nullptr || _pendingConfirmClose;
         if (_owner->_router != nullptr)
         {
             UiChrome& chrome = _owner->_router->host().chrome();
             if (chrome.header() != nullptr)
                 chrome.header()->setInputEnabled(effective);
             if (chrome.footer() != nullptr)
-                chrome.footer()->setInputEnabled(effective);
+                chrome.footer()->setInputEnabled(effective && !modalOpen);
         }
         if (_kind == RouteScreen::Home)
         {
@@ -1493,10 +1590,236 @@ struct MainScene::RouterScreen : public UiScreen
             _ui->setInputEnabled(on);
         if (_unitTopScreen != nullptr)
             _unitTopScreen->setInputEnabled(effective);
+        if (_gachaTopScreen != nullptr)
+            _gachaTopScreen->setInputEnabled(effective);
+        if (_gachaDetailScreen != nullptr)
+            _gachaDetailScreen->setInputEnabled(effective && !modalOpen);
+        if (_gachaConfirmOverlay != nullptr)
+            _gachaConfirmOverlay->setInputEnabled(effective);
+        if (_gachaEffectScreen != nullptr)
+            _gachaEffectScreen->setInputEnabled(effective);
+        if (_gachaUnitGetScreen != nullptr)
+            _gachaUnitGetScreen->setInputEnabled(effective);
         if (_unitDetailScreen != nullptr)
             _unitDetailScreen->setInputEnabled(on);
         if (_flow != nullptr)
             setSceneInputRecursive(_flow, on);
+    }
+
+    // RouteScreen::Gacha: load the fixture app-side and show GachaTopScreen (700); absence is content.missing.
+    void buildGachaRoute(UiSlotHost& host)
+    {
+        gacha::GachaBannerList banners;
+        std::string err;
+        const std::string fixturePath = envStr("PROBE_GACHA_FIXTURE", hostDir() + "/gacha/banner_fixture.tsv");
+        if (!gacha::loadGachaFixture(fixturePath, banners, err))
+        {
+            logx::emit(logx::Cat::Content, logx::Level::Error, "content.missing",
+                       logx::fmt("gacha fixture: %s", err.c_str()),
+                       {{"logical", fixturePath}, {"kind", "gacha_fixture"}});
+        }
+        else
+        {
+            int shipped = 0, authored = 0, mixed = 0;
+            for (const gacha::GachaBannerRow& r : banners.rows)
+            {
+                if (r.provenance == gacha::Provenance::Shipped)
+                    ++shipped;
+                else if (r.provenance == gacha::Provenance::Authored)
+                    ++authored;
+                else
+                    ++mixed;
+            }
+            logx::emit(logx::Cat::Ui, logx::Level::Info, "ui.gacha.fixture", "gacha fixture loaded",
+                       {{"rows", std::to_string(banners.rows.size())},
+                        {"shipped", std::to_string(shipped)},
+                        {"authored", std::to_string(authored)},
+                        {"mixed", std::to_string(mixed)},
+                        {"source", fixturePath}});
+        }
+        const int firstBannerId  = banners.rows.empty() ? 0 : banners.rows.front().gachaId;
+        gacha::GachaTab entryTab = gacha::GachaTab::Default;
+        for (const gacha::GachaBannerRow& r : banners.rows)
+        {
+            if (r.gachaId != firstBannerId)
+                continue;
+            const gacha::GachaMstMirror mst{r.type};
+            entryTab = mst.isFreeType()       ? gacha::GachaTab::Free
+                       : mst.isExchangeType() ? gacha::GachaTab::Exchange
+                       : mst.isLimitedType()  ? gacha::GachaTab::Limited
+                                              : gacha::GachaTab::Default;
+            break;
+        }
+        _gachaTopScreen = std::make_unique<GachaTopScreen>(std::move(banners));
+        _gachaTopScreen->setSelectedBannerId(firstBannerId);
+        _gachaTopScreen->setTab(entryTab);
+        _gachaTopScreen->onBack       = [owner = _owner]() { owner->routeTo(RouteScreen::Home, true); };
+        _gachaTopScreen->onOpenDetail = [owner = _owner](int) { owner->gachaFlowOpenDetail(); };
+        _gachaTopScreen->build(host);
+        if (UiScene* g = _gachaTopScreen->ui())
+            g->useInputSurface(_owner->_input.get());
+    }
+
+    // RouteScreen::GachaDetail (§2d/§2h): the base detail screen from fixture ROW 0; the summon tap
+    // routes to Confirm, back to Gacha; the rates panel stays the U-19 gap.
+    void buildGachaDetailRoute(UiSlotHost& host)
+    {
+        gacha::GachaBannerList banners;
+        std::string err;
+        const std::string fixturePath = envStr("PROBE_GACHA_FIXTURE", hostDir() + "/gacha/banner_fixture.tsv");
+        if (!gacha::loadGachaFixture(fixturePath, banners, err) || banners.rows.empty())
+        {
+            logx::emit(logx::Cat::Content, logx::Level::Error, "content.missing",
+                       logx::fmt("gacha detail fixture: %s", err.c_str()),
+                       {{"logical", fixturePath}, {"kind", "gacha_fixture"}});
+            return;
+        }
+        const gacha::GachaBannerRow row    = banners.rows.front();  // §2d: row 0, gachaId 1 / detailId 10011
+        _gachaDetailScreen                 = std::make_unique<GachaDetailScreen>(row);
+        _gachaDetailScreen->onBack         = [owner = _owner]() { owner->routeTo(RouteScreen::Gacha, true); };
+        _gachaDetailScreen->onSingleSummon = [owner = _owner](int gachaId) { owner->gachaFlowOpenConfirm(gachaId); };
+        _gachaDetailScreen->build(host);
+        _gachaConfirmHost = &host;  // gacha-polish: the rack the confirm modal rides (stable for the route)
+        if (UiScene* g = _gachaDetailScreen->ui())
+            g->useInputSurface(_owner->_input.get());
+    }
+
+    // gacha-polish: the client's GachaDetailScene::touchEnded 0xa pushScene(confirm, false) -- an unanimated
+    // MODAL over the live Detail. Detail keeps ground/banner/moogle/chrome; its input is gated while open.
+    bool openGachaConfirm(int gachaId)
+    {
+        if (_kind != RouteScreen::GachaDetail || _gachaConfirmOverlay != nullptr || _pendingConfirmClose ||
+            _gachaConfirmHost == nullptr || _gachaDetailScreen == nullptr)
+            return false;
+        gacha::GachaFlow& flow = _owner->gachaFlow();
+        if (!flow.hasRow)
+            return false;
+        _gachaConfirmOverlay = std::make_unique<GachaConfirmScreen>(flow.row);
+        _gachaConfirmOverlay->setOverlay(true);
+        MainScene* owner                = _owner;
+        _gachaConfirmOverlay->onBack    = [this] { requestGachaConfirmClose(); };
+        _gachaConfirmOverlay->onConfirm = [owner](int gachaId) { owner->gachaFlowPull(gachaId); };
+        _gachaConfirmOverlay->build(*_gachaConfirmHost);
+        _gachaConfirmOverlay->setInputEnabled(true);
+        _gachaDetailScreen->setInputEnabled(false);
+        if (UiScene* f = _gachaConfirmHost->chrome().footer())
+            f->setInputEnabled(false);  // the footer rides Detail's chrome: unchanged visually, inert here
+        return true;
+    }
+
+    // Back -2000 -> backScene popScene(false, true): unanimated. The request arrives inside the modal's own
+    // callback, so the teardown is deferred to tick() (the unit-menu rule).
+    void requestGachaConfirmClose()
+    {
+        if (_pendingConfirmClose || _gachaConfirmOverlay == nullptr)
+            return;
+        _pendingConfirmClose = true;
+        _gachaConfirmOverlay->setInputEnabled(false);
+    }
+
+    void finishGachaConfirmClose()
+    {
+        if (_gachaConfirmOverlay == nullptr || _gachaConfirmHost == nullptr)
+            return;
+        _gachaConfirmOverlay->teardown(*_gachaConfirmHost);
+        _gachaConfirmOverlay.reset();
+        if (_gachaDetailScreen != nullptr)
+            _gachaDetailScreen->setInputEnabled(true);
+        if (UiScene* f = _gachaConfirmHost->chrome().footer())
+            f->setInputEnabled(true);
+    }
+
+    // RouteScreen::GachaEffect (§2f/§2h): scene 703; params from the session's report when a pull ran
+    // (patternId/draws/isGetUnit), else the locked env probe defaults. The flow arms route on.
+    void buildGachaEffectRoute(UiSlotHost& host)
+    {
+        GachaEffectParams params;
+        gacha::GachaFlow& flow = _owner->gachaFlow();
+        if (flow.hasReport)
+        {
+            params.gachaId     = flow.row.gachaId;
+            params.patternId   = flow.report.effectPatternId;
+            params.resultCount = flow.report.draws;
+            params.isGetUnit   = !flow.report.awards.empty();
+        }
+        else
+        {
+            params.patternId = std::atoi(envStr("PROBE_GACHA_PATTERN", "1").c_str());
+        }
+        _gachaEffectScreen            = std::make_unique<GachaEffectScreen>(params);
+        _gachaEffectScreen->onUnitGet = [owner = _owner]() {
+            gacha::GachaFlow& f = owner->gachaFlow();
+            int unitId          = 0;
+            int rarity          = 1;
+            bool isNew          = false;
+            if (f.hasReport && !f.report.awards.empty())
+            {
+                unitId = f.report.awards[0].masterId;
+                rarity = f.report.awards[0].grantedRarity;
+                for (int id : f.report.newIds)
+                    if (id == unitId)
+                        isNew = true;
+            }
+            printf("GACHA_FLOW: effect -> unitget unit=%d rare=%d new=%d\n", unitId, rarity, isNew ? 1 : 0);
+            fflush(stdout);
+            owner->routeTo(RouteScreen::GachaUnitGet, true);
+        };
+        _gachaEffectScreen->onFinished = [owner = _owner]() {
+            printf("GACHA_FLOW: effect -> detail\n");
+            fflush(stdout);
+            owner->routeTo(RouteScreen::GachaDetail, true);
+        };
+        _gachaEffectScreen->build(host);
+        if (UiScene* g = _gachaEffectScreen->ui())
+            g->useInputSurface(_owner->_input.get());
+    }
+
+    // RouteScreen::GachaUnitGet (§2g/§2h): chromeless reveal; params from the session's report when a
+    // pull ran (award 0), else the locked env probe defaults. The flow exits route to Detail.
+    void buildGachaUnitGetRoute(UiSlotHost& host)
+    {
+        GachaUnitGetParams params;
+        gacha::GachaFlow& flow = _owner->gachaFlow();
+        if (flow.hasReport && !flow.report.awards.empty())
+        {
+            params.unitId = flow.report.awards[0].masterId;
+            params.rarity = flow.report.awards[0].grantedRarity;
+            for (int id : flow.report.newIds)
+                if (id == params.unitId)
+                    params.isNew = true;
+        }
+        else
+        {
+            params.unitId = std::atoi(envStr("PROBE_GACHA_UNIT", "100000901").c_str());
+            params.rarity = std::atoi(envStr("PROBE_GACHA_UNIT_RARITY", "1").c_str());
+            params.isNew  = envStr("PROBE_GACHA_UNIT_NEW", "1") == "1";
+        }
+        _gachaUnitGetScreen            = std::make_unique<GachaUnitGetScreen>(params);
+        _gachaUnitGetScreen->onNewUnit = [owner = _owner](int) {
+            printf("GACHA_FLOW: unitget -> detail (new unit gap)\n");
+            fflush(stdout);
+            owner->routeTo(RouteScreen::GachaDetail, true);
+        };
+        _gachaUnitGetScreen->onExit = [owner = _owner]() {
+            printf("GACHA_FLOW: unitget -> detail\n");
+            fflush(stdout);
+            owner->routeTo(RouteScreen::GachaDetail, true);
+        };
+        _gachaUnitGetScreen->build(host);
+        if (UiScene* g = _gachaUnitGetScreen->ui())
+            g->useInputSurface(_owner->_input.get());
+    }
+
+    // The effect screen's own Effekseer pass: MainScene::visit wraps Scene::visit with it (§2f).
+    void beginEffectPass(const ax::SceneRenderState& state, float globalZOrder)
+    {
+        if (_gachaEffectScreen != nullptr)
+            _gachaEffectScreen->beginPass(state, globalZOrder);
+    }
+    void endEffectPass(const ax::SceneRenderState& state, float globalZOrder)
+    {
+        if (_gachaEffectScreen != nullptr)
+            _gachaEffectScreen->endPass(state, globalZOrder);
     }
 
     // The route's one Manage Party builder: build() entry AND the detail-back swap, which rebuilds a FRESH
@@ -1750,6 +2073,15 @@ struct MainScene::RouterScreen : public UiScreen
     // probe's click drive), outside any screen callback; each accumulates kFixedDelta, the probe's step.
     void tick()
     {
+        if (_gachaEffectScreen != nullptr)
+            _gachaEffectScreen->tick(kFixedDelta);
+        if (_gachaUnitGetScreen != nullptr)
+            _gachaUnitGetScreen->tick();
+        if (_pendingConfirmClose)
+        {
+            _pendingConfirmClose = false;
+            finishGachaConfirmClose();
+        }
         if (_pendingMenuOpen)
         {
             _menuOpenElapsed += kFixedDelta;
@@ -1825,9 +2157,10 @@ struct MainScene::RouterScreen : public UiScreen
     // pushed menu is open by then). LAYOUT space; the menu takes the click while it is open.
     void probeTouchStep(int frame)
     {
-        if (!_probeParsed)
+        ProbeDrive& pd = _owner->probeDrive();
+        if (!pd.parsed)
         {
-            _probeParsed = true;
+            pd.parsed = true;
             if (const char* pt = std::getenv("PROBE_TOUCH"))
             {
                 const std::string s(pt);
@@ -1838,24 +2171,43 @@ struct MainScene::RouterScreen : public UiScreen
                     const std::string e     = s.substr(p, c == std::string::npos ? std::string::npos : c - p);
                     const std::size_t comma = e.find(',');
                     if (!e.empty() && comma != std::string::npos)
-                        _probeSeq.push_back({(float)std::atof(e.substr(0, comma).c_str()),
-                                             (float)std::atof(e.substr(comma + 1).c_str())});
+                        pd.seq.push_back({(float)std::atof(e.substr(0, comma).c_str()),
+                                          (float)std::atof(e.substr(comma + 1).c_str())});
                     if (c == std::string::npos)
                         break;
                     p = c + 1;
                 }
-                _probeSeqIdx = 0;
+                pd.idx = 0;
+            }
+            // §2h PROBE_TOUCH_AT: comma-separated absolute frames, one per PROBE_TOUCH point.
+            if (const char* at = std::getenv("PROBE_TOUCH_AT"))
+            {
+                const std::string s(at);
+                std::size_t p = 0;
+                while (p <= s.size())
+                {
+                    const std::size_t c = s.find(',', p);
+                    const std::string e = s.substr(p, c == std::string::npos ? std::string::npos : c - p);
+                    if (!e.empty())
+                        pd.at.push_back(std::atoi(e.c_str()));
+                    if (c == std::string::npos)
+                        break;
+                    p = c + 1;
+                }
             }
         }
         // A scrim transition or a pending open/close delay is in flight: do NOT consume the point; the
         // frame gate retries it on a later frame, so the probe waits out the delay/fade.
-        if (_scrimPhase != ScrimPhase::None || _pendingMenuOpen || _pendingMenuClose || _pendingScrimCut)
+        if (_scrimPhase != ScrimPhase::None || _pendingMenuOpen || _pendingMenuClose || _pendingScrimCut ||
+            _pendingConfirmClose)
             return;
-        if (_probeSeqIdx < 0 || _probeSeqIdx >= static_cast<int>(_probeSeq.size()))
+        if (pd.idx < 0 || pd.idx >= static_cast<int>(pd.seq.size()))
             return;
-        if (frame < 12 + _probeSeqIdx * 2)
+        // §2h: a point fires at its PROBE_TOUCH_AT frame when set; else the legacy 12 + 2*i default.
+        const int due = pd.idx < static_cast<int>(pd.at.size()) ? pd.at[pd.idx] : 12 + pd.idx * 2;
+        if (frame < due)
             return;
-        const layout::LayoutPoint tp = _probeSeq[_probeSeqIdx++];
+        const layout::LayoutPoint tp = pd.seq[pd.idx++];
         std::string took;
         if (_unitDetailScreen != nullptr && _unitDetailScreen->ui() != nullptr)
         {
@@ -1871,6 +2223,54 @@ struct MainScene::RouterScreen : public UiScreen
         }
         else if (_unitTopScreen != nullptr)
             took = _unitTopScreen->probeClick(tp);
+        else if (_gachaTopScreen != nullptr && _gachaTopScreen->ui() != nullptr)
+        {
+            UiScene* g = _gachaTopScreen->ui();
+            took       = g->handleTouchAt(tp);
+            g->handlePointerUp(tp);
+        }
+        else if (_gachaConfirmOverlay != nullptr)
+        {
+            // gacha-polish: the modal rides above Detail; its replica sub-header is a second scene, tried first
+            // (forward order puts it above the window rows).
+            if (UiScene* s = _gachaConfirmOverlay->confirmSub())
+            {
+                took = s->handleTouchAt(tp);
+                s->handlePointerUp(tp);
+            }
+            if (took.empty() && _gachaConfirmOverlay->ui() != nullptr)
+            {
+                took = _gachaConfirmOverlay->ui()->handleTouchAt(tp);
+                _gachaConfirmOverlay->ui()->handlePointerUp(tp);
+            }
+        }
+        else if (_gachaDetailScreen != nullptr && _gachaDetailScreen->ui() != nullptr)
+        {
+            // The legacy sub-header is a second scene, tried first (Back above the work rows).
+            UiScene* d = _gachaDetailScreen->ui();
+            if (UiScene* s = _gachaDetailScreen->detailSub())
+            {
+                took = s->handleTouchAt(tp);
+                s->handlePointerUp(tp);
+            }
+            if (took.empty())
+            {
+                took = d->handleTouchAt(tp);
+                d->handlePointerUp(tp);
+            }
+        }
+        else if (_gachaEffectScreen != nullptr && _gachaEffectScreen->ui() != nullptr)
+        {
+            UiScene* e = _gachaEffectScreen->ui();
+            took       = e->handleTouchAt(tp);
+            e->handlePointerUp(tp);
+        }
+        else if (_gachaUnitGetScreen != nullptr && _gachaUnitGetScreen->ui() != nullptr)
+        {
+            UiScene* g = _gachaUnitGetScreen->ui();
+            took       = g->handleTouchAt(tp);
+            g->handlePointerUp(tp);
+        }
         printf("PROBE_TOUCH: (%.0f,%.0f) -> %s\n", tp.x, tp.y, took.empty() ? "(nothing consumed it)" : took.c_str());
         fflush(stdout);
     }
@@ -1931,6 +2331,11 @@ UiScene* MainScene::buildHomeInto(UiSlotHost& host, bool startBgm)
             leaveHomeToUnitTop(ui);
             return;
         }
+        if (row == "footer_gacha")
+        {
+            leaveHomeToGacha(ui);
+            return;
+        }
         if (row != "footer_home")
         {
             if (inner)
@@ -1970,6 +2375,79 @@ bool MainScene::routeTo(RouteScreen kind, bool animate, bool showIntro, bool sta
     if (_router == nullptr || _transitioning || _router->isTransitioning())
         return false;
     return _router->changeScreenOwned(std::make_unique<RouterScreen>(this, kind, showIntro, startBgm), animate);
+}
+
+// The wave-5 flow session (§2h): lazy-loaded once -- banner fixture row 0 + the env-selected inputs.
+gacha::GachaFlow& MainScene::gachaFlow()
+{
+    if (_gachaFlow == nullptr)
+    {
+        _gachaFlow             = std::make_unique<gacha::GachaFlow>();
+        gacha::GachaFlow& flow = *_gachaFlow;
+        // gacha-fonts: the live-slot fallback -- PROBE_GACHA_SAVE else PROBE_SLOT_DIR (live_run.sh's slot).
+        flow.slotDir = state::resolveSlotDir();
+        // Commit default: PROBE_GACHA_COMMIT when set (atoi != 0), else PROBE_LIVE (human mode: a
+        // purchase persists to the current slot), else false.
+        const char* commitEnv = std::getenv("PROBE_GACHA_COMMIT");
+        const char* liveEnv   = std::getenv("PROBE_LIVE");
+        const bool liveOn     = liveEnv != nullptr && *liveEnv != '\0' && std::string(liveEnv) != "0";
+        flow.commit           = commitEnv != nullptr ? std::atoi(commitEnv) != 0 : liveOn;
+        const char* seedEnv   = std::getenv("PROBE_GACHA_SEED");
+        flow.seed             = (seedEnv && *seedEnv) ? seedEnv : "1";
+        flow.poolPath         = envStr("PROBE_GACHA_POOL", hostDir() + "/gacha/pool_fixture.tsv");
+        flow.patternsPath     = envStr("PROBE_GACHA_PATTERNS", hostDir() + "/gacha/pattern_fixture.tsv");
+        gacha::GachaBannerList banners;
+        std::string err;
+        const std::string fixturePath = envStr("PROBE_GACHA_FIXTURE", hostDir() + "/gacha/banner_fixture.tsv");
+        if (!gacha::loadGachaFixture(fixturePath, banners, err) || banners.rows.empty())
+        {
+            logx::emit(logx::Cat::Content, logx::Level::Error, "content.missing",
+                       logx::fmt("gacha flow fixture: %s", err.c_str()),
+                       {{"logical", fixturePath}, {"kind", "gacha_fixture"}});
+        }
+        else
+        {
+            flow.row    = banners.rows.front();
+            flow.hasRow = true;
+        }
+    }
+    return *_gachaFlow;
+}
+
+void MainScene::gachaFlowOpenDetail()
+{
+    gachaFlow();  // the session's banner row is the pull's detailId/cost source (§2h)
+    routeTo(RouteScreen::GachaDetail, true);
+}
+
+void MainScene::gachaFlowOpenConfirm(int gachaId)
+{
+    printf("GACHA_FLOW: detail -> confirm (banner %d)\n", gachaId);
+    fflush(stdout);
+    gachaFlow();
+    // gacha-polish: the client's touchEnded 0xa pushScene(confirm, false) -- the modal opens OVER the live
+    // Detail route (kept, input gated); no route change, so Detail is never rebuilt.
+    auto* route = _router != nullptr ? dynamic_cast<RouterScreen*>(_router->currentMutable()) : nullptr;
+    if (route != nullptr && route->_kind == RouteScreen::GachaDetail && route->openGachaConfirm(gachaId))
+    {
+        printf("GACHA_FLOW: confirm overlay pushed (detail kept)\n");
+        fflush(stdout);
+        return;
+    }
+    printf("GACHA_FLOW: refused -- detail route not current\n");
+    fflush(stdout);
+}
+
+void MainScene::gachaFlowPull(int gachaId)
+{
+    gacha::GachaFlow& flow = gachaFlow();
+    printf("GACHA_FLOW: confirm -> pull gacha=%d seed=%s\n", gachaId, flow.seed.c_str());
+    fflush(stdout);
+    if (!gacha::gachaFlowPull(flow))
+        return;  // refused: stay on Confirm; the refusal line is GachaFlow.cpp's
+    printf("GACHA_FLOW: pull -> effect pattern=%d\n", flow.report.effectPatternId);
+    fflush(stdout);
+    routeTo(RouteScreen::GachaEffect, true);
 }
 
 void MainScene::leaveHomeToVortex(UiScene* home)
@@ -2037,6 +2515,23 @@ void MainScene::returnHomeFromUnitTop()
     if (_transitioning || _unitTop == nullptr || (_router && _router->isTransitioning()))
         return;
     routeTo(RouteScreen::Home, true);
+}
+
+void MainScene::leaveHomeToGacha(UiScene* home)
+{
+    if (_transitioning || home == nullptr || home != _ui || (_router && _router->isTransitioning()))
+        return;
+    // Client footer_gacha -> GachaEntryScene (706) -> GachaTopScene (700); offline STAND-IN for the entry request.
+    playRecoveredSe(
+        "gacha footer", "se_system_common_ok_1",
+        "footer_gacha -> GachaEntryScene(706) -> GachaTopScene(700) [STAND-IN: offline entry request/download]");
+    logx::emit(
+        logx::Cat::Ui, logx::Level::Info, "ui.gacha.standin",
+        "gacha entry STAND-IN: no GachaEntryRequest/download in an offline host; route directly to GachaTopScreen",
+        {{"surface", "footer_gacha"}, {"reason", "offline host; server entry request not modelled"}});
+    printf("PROBE_HOME: ROUTE -> GachaTopScene (700) [footer_gacha; STAND-IN for GachaEntryRequest/download]\n");
+    fflush(stdout);
+    routeTo(RouteScreen::Gacha, true);
 }
 
 void MainScene::requestSceneMode(const char* mode)
@@ -5609,6 +6104,40 @@ bool MainScene::init()
         return true;
     }
 
+    // ---- PROBE_MODE=gachacheck: the gacha banner fixture + parser selfcheck (Stage 4 fixture gate) ----
+    // Runs and exits -- no scene is built; encodes the locked Stage 3 contract grammars and predicates.
+    if (std::string(mode ? mode : "") == "gachacheck")
+    {
+        printf("PROBE: begin\nPROBE: mode        = gachacheck\n");
+        const char* bfEnv    = std::getenv("PROBE_GACHA_FIXTURE");
+        const char* rfEnv    = std::getenv("PROBE_GACHA_RATES");
+        const std::string bf = (bfEnv && *bfEnv) ? std::string(bfEnv) : hostDir() + "/gacha/banner_fixture.tsv";
+        const std::string rf = (rfEnv && *rfEnv) ? std::string(rfEnv) : hostDir() + "/gacha/rate_fixture.tsv";
+        const int rc         = gacha::gachaSelfCheck(bf, rf);
+        printf("PROBE: gachacheck rc=%d\n", rc);
+        fflush(stdout);
+        _director->end();
+        if (rc)
+            std::exit(rc > 0 ? 1 : 0);
+        return true;
+    }
+
+    // ---- PROBE_MODE=gachapull: banner-1 pull pure logic -- pool fixture -> draw -> Authority commit ----
+    // Runs and exits -- no scene is built; the pool/patterns/slot are all env-selected (contract section 3).
+    if (std::string(mode ? mode : "") == "gachapull")
+    {
+        printf("PROBE: begin\nPROBE: mode        = gachapull\n");
+        const std::string pool     = envStr("PROBE_GACHA_POOL", hostDir() + "/gacha/pool_fixture.tsv");
+        const std::string patterns = envStr("PROBE_GACHA_PATTERNS", hostDir() + "/gacha/pattern_fixture.tsv");
+        const int rc               = gacha::gachaPullProbe(pool, patterns);
+        printf("PROBE: gachapull rc=%d\n", rc);
+        fflush(stdout);
+        _director->end();
+        if (rc)
+            std::exit(rc > 0 ? 1 : 0);  // a failing fixture must fail the RUN, not only print
+        return true;
+    }
+
     // ---- PROBE_MODE=unitlist: the roster container's fixture. The fixture shipped with no mode running it,
     // so its check count was a number nothing reproduced; the mode is what makes that number a run.
     if (std::string(mode ? mode : "") == "unitlist")
@@ -5855,6 +6384,78 @@ bool MainScene::init()
                                                  scale, active))
             addChild(card);
         printf("PROBE: begin\nPROBE: mode        = card\n");
+        fflush(stdout);
+        scheduleUpdate();
+        return true;
+    }
+
+    // ---- PROBE_MODE=gacha: GachaTopScene (700) shown directly, fixture-fed, bypassing the title walk.
+    if (std::string(mode ? mode : "") == "gacha")
+    {
+        routeTo(RouteScreen::Gacha, false);
+        printf("GACHA: GachaTopScene (700) shown directly (PROBE_MODE=gacha)\n");
+        printf("PROBE: begin\nPROBE: mode        = gacha\n");
+        fflush(stdout);
+        scheduleUpdate();
+        return true;
+    }
+
+    // ---- PROBE_MODE=gachadetail: the base GachaDetailScreen from fixture row 0 (§2d); no client scene id.
+    if (std::string(mode ? mode : "") == "gachadetail")
+    {
+        routeTo(RouteScreen::GachaDetail, false);
+        printf("GACHA_DETAIL: detail screen shown directly (PROBE_MODE=gachadetail)\n");
+        printf("PROBE: begin\nPROBE: mode        = gachadetail\n");
+        fflush(stdout);
+        scheduleUpdate();
+        return true;
+    }
+
+    // ---- PROBE_MODE=gachaconfirm: the base GachaConfirmScreen as a MODAL over the Detail backdrop (§2e;
+    // gacha-polish: the client's pushScene(confirm, false) over GachaDetailScene). judgeExe reads the slot.
+    if (std::string(mode ? mode : "") == "gachaconfirm")
+    {
+        gachaFlow();  // the session's banner row feeds the modal (fixture row 0)
+        routeTo(RouteScreen::GachaDetail, false);
+        auto* route = dynamic_cast<RouterScreen*>(_router->currentMutable());
+        if (route != nullptr)
+            route->openGachaConfirm(gachaFlow().row.gachaId);
+        printf("GACHA_CONFIRM: confirm modal over the detail backdrop (PROBE_MODE=gachaconfirm)\n");
+        printf("PROBE: begin\nPROBE: mode        = gachaconfirm\n");
+        fflush(stdout);
+        scheduleUpdate();
+        return true;
+    }
+
+    // ---- PROBE_MODE=gachaeffect: GachaEffectScreen (703), §2f params; the flow arms route (§2h).
+    if (std::string(mode ? mode : "") == "gachaeffect")
+    {
+        routeTo(RouteScreen::GachaEffect, false);
+        printf("GACHA_EFFECT: effect screen shown directly (PROBE_MODE=gachaeffect)\n");
+        printf("PROBE: begin\nPROBE: mode        = gachaeffect\n");
+        fflush(stdout);
+        scheduleUpdate();
+        return true;
+    }
+
+    // ---- PROBE_MODE=gachaunitget: GachaUnitGetScreen (§2g), §2c reveal; the flow exits route (§2h).
+    if (std::string(mode ? mode : "") == "gachaunitget")
+    {
+        routeTo(RouteScreen::GachaUnitGet, false);
+        printf("GACHA_UNITGET: unitget screen shown directly (PROBE_MODE=gachaunitget)\n");
+        printf("PROBE: begin\nPROBE: mode        = gachaunitget\n");
+        fflush(stdout);
+        scheduleUpdate();
+        return true;
+    }
+
+    // ---- PROBE_MODE=gachaflow: the end-to-end flow (§2h, §2i.4) -- starts on the Gacha route (Top), session
+    // loaded (banner row 0; env slot/seed/commit); the first tap opens Detail via the banner arm.
+    if (std::string(mode ? mode : "") == "gachaflow")
+    {
+        gachaFlow();
+        routeTo(RouteScreen::Gacha, false);
+        printf("PROBE: begin\nPROBE: mode        = gachaflow\n");
         fflush(stdout);
         scheduleUpdate();
         return true;
@@ -8239,8 +8840,11 @@ void MainScene::update(float delta)
             }
         }
     }
-    if (!liveMode() && _frames % captureEvery() == 0 && _frames <= captureMax())
+    if (!liveMode() && _frames % captureEvery() == 0 && _capturesTaken < captureMax())
+    {
         capture(_frames);
+        _capturesTaken++;
+    }
 
     // The unit-top route's screens are UiScreens under the rack, not `_ui`: PROBE_TOUCH drives them through
     // the route (the pushed unit menu takes the click while it is open).
@@ -8291,10 +8895,17 @@ void MainScene::visit(AxRenderArg renderState, const ax::Mat4& parentTransform, 
     // the isolation screen's A/B split view runs its own EffectManager on the same pass
     if (_fxAb != nullptr)
         _fxAb->beginPass(renderState, _globalZOrder);
+    // The effect screen's own Effekseer manager runs the same render pass as the others (§2f).
+    if (_router != nullptr)
+        if (auto* rs = dynamic_cast<RouterScreen*>(_router->currentMutable()))
+            rs->beginEffectPass(renderState, _globalZOrder);
     // the UI effect layers' managers (the result pages' top light)
     fx::UiEffectLayer::beginLivePass(renderState, _globalZOrder);
     Scene::visit(renderState, parentTransform, parentFlags);
     fx::UiEffectLayer::endLivePass(renderState, _globalZOrder);
+    if (_router != nullptr)
+        if (auto* rs = dynamic_cast<RouterScreen*>(_router->currentMutable()))
+            rs->endEffectPass(renderState, _globalZOrder);
     if (_battleEffects)
         _battleEffects->endPass(renderState, _globalZOrder);
     if (_fxAb != nullptr)

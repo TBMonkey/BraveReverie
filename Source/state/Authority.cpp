@@ -12,11 +12,13 @@
 
 #include <algorithm>
 #include <cerrno>
+#include <charconv>
 #include <climits>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <set>
 #include <string>
 
 #if defined(_WIN32)
@@ -637,6 +639,553 @@ Outcome applyEquipChange(const std::string& slotDir, const EquipItemCommand& cmd
     }
     out.backupPath = path.string() + ".bak";
     return out;
+}
+
+Outcome applyUnitFavorite(const std::string& slotDir, const UnitFavoriteCommand& cmd, bool commit)
+{
+    Outcome out;
+    const fs::path dir  = slotDir;
+    const fs::path path = dir / "save.json";
+    if (fs::exists(dir / ".readonly"))
+    {
+        out.refusals.push_back(dir.string() + " is marked read-only (a fixture) -- nothing written");
+        return out;
+    }
+    bool readOk            = false;
+    const std::string text = readFile(path, readOk);
+    if (!readOk || text.empty())
+    {
+        out.refusals.push_back("cannot read " + path.string());
+        return out;
+    }
+    rapidjson::Document doc;
+    doc.Parse(text.c_str(), text.size());
+    if (doc.HasParseError() || !doc.IsObject())
+    {
+        out.refusals.push_back(path.string() + " is not a JSON object");
+        return out;
+    }
+
+    // Validate before writing: favorite is binary, and the instance must be on the roster.
+    if (cmd.favorite != 0 && cmd.favorite != 1)
+        out.refusals.push_back("favorite " + std::to_string(cmd.favorite) + " is not 0 or 1");
+    auto roster = doc.FindMember("roster");
+    if (roster == doc.MemberEnd() || !roster->value.IsArray())
+        out.refusals.push_back("no `roster` array");
+    rapidjson::Value* row = nullptr;
+    bool before           = false;
+    if (roster != doc.MemberEnd() && roster->value.IsArray())
+    {
+        row = rosterRow(roster->value, cmd.instanceId);
+        if (row == nullptr)
+            out.refusals.push_back("instance " + std::to_string(cmd.instanceId) + " is not on the roster");
+        else if (auto fav = row->FindMember("favourite"); fav != row->MemberEnd())
+        {
+            if (fav->value.IsBool())
+                before = fav->value.GetBool();
+            else if (fav->value.IsInt())
+                before = fav->value.GetInt() != 0;
+            else
+                out.refusals.push_back("roster[" + std::to_string(cmd.instanceId) + "].favourite is not a bool");
+        }
+    }
+    if (!out.refusals.empty())
+        return out;
+
+    const bool after = cmd.favorite != 0;
+    auto fav         = row->FindMember("favourite");
+    if (fav == row->MemberEnd())
+        row->AddMember(rapidjson::Value("favourite", doc.GetAllocator()), rapidjson::Value(after), doc.GetAllocator());
+    else
+        fav->value.SetBool(after);
+    out.applied.push_back("roster[" + std::to_string(cmd.instanceId) + "].favourite " + (before ? "true" : "false") +
+                          " -> " + (after ? "true" : "false"));
+
+    out.ok   = true;
+    out.path = path.string();
+    if (!commit)
+    {
+        out.applied.push_back("(dry run: nothing written)");
+        return out;
+    }
+    std::string err;
+    if (!writeAtomic(path, pretty(doc), err))
+    {
+        out.ok = false;
+        out.refusals.push_back(err);
+        return out;
+    }
+    out.backupPath = path.string() + ".bak";
+    return out;
+}
+
+// ---- gacha pull (contract gacha_pull.md section 3) ----------------------------------------------------------
+
+namespace
+{
+/** A roster row's `master_id` as int (string digits or number); false when absent or not a whole number. */
+bool rowMasterId(const rapidjson::Value& row, int& outId)
+{
+    const auto it = row.FindMember("master_id");
+    if (it == row.MemberEnd())
+        return false;
+    long long v = 0;
+    if (it->value.IsString())
+    {
+        const std::string s  = it->value.GetString();
+        const char* first    = s.c_str();
+        const auto [ptr, ec] = std::from_chars(first, first + s.size(), v);
+        if (ec != std::errc{} || ptr != first + s.size())
+            return false;
+    }
+    else if (it->value.IsInt64())
+        v = it->value.GetInt64();
+    else if (it->value.IsDouble())
+        v = static_cast<long long>(it->value.GetDouble());
+    else
+        return false;
+    if (v < INT_MIN || v > INT_MAX)
+        return false;
+    outId = static_cast<int>(v);
+    return true;
+}
+
+/** A roster row's `instance_id` as a numeric value (string digits or number); false when not numeric. */
+bool rowInstanceId(const rapidjson::Value& row, long long& outId)
+{
+    const auto it = row.FindMember("instance_id");
+    if (it == row.MemberEnd())
+        return false;
+    if (it->value.IsString())
+    {
+        const std::string s  = it->value.GetString();
+        const char* first    = s.c_str();
+        const auto [ptr, ec] = std::from_chars(first, first + s.size(), outId);
+        return ec == std::errc{} && ptr == first + s.size();
+    }
+    if (it->value.IsInt64())
+    {
+        outId = it->value.GetInt64();
+        return true;
+    }
+    if (it->value.IsDouble())
+    {
+        outId = static_cast<long long>(it->value.GetDouble());
+        return true;
+    }
+    return false;
+}
+
+/** A numeric JSON value as int64 (currencies members are numbers by contract). */
+long long num64(const rapidjson::Value& v)
+{
+    return v.IsInt64() ? v.GetInt64() : static_cast<long long>(v.GetDouble());
+}
+
+/** An inventory row's numeric field as int64 (string digits or number); false when not numeric. */
+bool rowNum64(const rapidjson::Value& row, const char* key, long long& out)
+{
+    const auto it = row.FindMember(key);
+    if (it == row.MemberEnd())
+        return false;
+    if (it->value.IsString())
+    {
+        const std::string s  = it->value.GetString();
+        const char* first    = s.c_str();
+        const auto [ptr, ec] = std::from_chars(first, first + s.size(), out);
+        return ec == std::errc{} && ptr == first + s.size();
+    }
+    if (it->value.IsInt64())
+    {
+        out = it->value.GetInt64();
+        return true;
+    }
+    if (it->value.IsDouble())
+    {
+        out = static_cast<long long>(it->value.GetDouble());
+        return true;
+    }
+    return false;
+}
+
+/** The sum of `inventory.items` counts whose (item_type, item_id) matches; a missing block sums to 0. */
+long long itemSum(const rapidjson::Value& doc, int kind, int itemId)
+{
+    long long sum = 0;
+    auto inv      = doc.FindMember("inventory");
+    if (inv == doc.MemberEnd() || !inv->value.IsObject())
+        return 0;
+    auto items = inv->value.FindMember("items");
+    if (items == doc.MemberEnd() || !items->value.IsArray())
+        return 0;
+    for (const auto& r : items->value.GetArray())
+    {
+        if (!r.IsObject())
+            continue;
+        long long type = 0, id = 0, count = 0;
+        if (rowNum64(r, "item_type", type) && rowNum64(r, "item_id", id) && rowNum64(r, "count", count) &&
+            type == kind && id == itemId)
+            sum += count;
+    }
+    return sum;
+}
+
+/** The FIRST `inventory.items` row whose (item_type, item_id) matches, or nullptr. The host keeps one row
+ *  per (type, id); the spend decrements that row's count and KEEPS it at 0 (the peer server's shape). */
+rapidjson::Value* itemRowFind(rapidjson::Value& doc, int kind, int itemId)
+{
+    auto inv = doc.FindMember("inventory");
+    if (inv == doc.MemberEnd() || !inv->value.IsObject())
+        return nullptr;
+    auto items = inv->value.FindMember("items");
+    if (items == doc.MemberEnd() || !items->value.IsArray())
+        return nullptr;
+    for (auto& r : items->value.GetArray())
+    {
+        if (!r.IsObject())
+            continue;
+        long long type = 0, id = 0;
+        if (rowNum64(r, "item_type", type) && rowNum64(r, "item_id", id) && type == kind && id == itemId)
+            return &r;
+    }
+    return nullptr;
+}
+}  // namespace
+
+GachaPullOutcome applyGachaPull(const std::string& slotDir, const GachaPullReport& report, bool commit)
+{
+    GachaPullOutcome out;
+    Outcome& o          = out.outcome;
+    const fs::path dir  = slotDir;
+    const fs::path path = dir / "save.json";
+
+    // 1. A fixture is a STARTING POINT, not a save: the same `.readonly` guard as every other writer here.
+    if (fs::exists(dir / ".readonly"))
+    {
+        o.refusals.push_back(dir.string() + " is marked read-only (a fixture) -- nothing written");
+        return out;
+    }
+
+    // 2. Read the save: object, `currencies.friend_point` (number), `roster` (array).
+    bool readOk            = false;
+    const std::string text = readFile(path, readOk);
+    if (!readOk || text.empty())
+    {
+        o.refusals.push_back("cannot read " + path.string());
+        return out;
+    }
+    rapidjson::Document doc;
+    doc.Parse(text.c_str(), text.size());
+    if (doc.HasParseError() || !doc.IsObject())
+    {
+        o.refusals.push_back(path.string() + " is not a JSON object");
+        return out;
+    }
+    auto currencies               = doc.FindMember("currencies");
+    const rapidjson::Value* fpVal = nullptr;
+    if (currencies == doc.MemberEnd() || !currencies->value.IsObject())
+        o.refusals.push_back("no `currencies` block");
+    else
+    {
+        auto fp = currencies->value.FindMember("friend_point");
+        if (fp == currencies->value.MemberEnd())
+            o.refusals.push_back("no `currencies.friend_point`");
+        else if (!fp->value.IsNumber())
+            o.refusals.push_back("`currencies.friend_point` is not a number");
+        else
+            fpVal = &fp->value;
+    }
+    auto roster = doc.FindMember("roster");
+    if (roster == doc.MemberEnd() || !roster->value.IsArray())
+        o.refusals.push_back("no `roster` array");
+    if (!o.refusals.empty())
+        return out;  // the save itself is unusable -- nothing written
+
+    // 3. Report structure (contract order: everything validates before anything is touched).
+    if (report.gachaId <= 0)
+        o.refusals.push_back("invalid report: gachaId must be > 0");
+    if (report.detailId <= 0)
+        o.refusals.push_back("invalid report: detailId must be > 0");
+    // The cost rules are validated as a whole in step 6 (contract currency_matrix.md §2.3): entry count,
+    // kind, shape, then affordability -- all before anything mutates.
+    if (report.draws != 1)
+        o.refusals.push_back("invalid report: draws must be 1");
+    if (static_cast<int>(report.awards.size()) != report.draws)
+        o.refusals.push_back("invalid report: awards.size() must equal draws");
+    for (const auto& a : report.awards)
+    {
+        if (a.masterId <= 0)
+            o.refusals.push_back("invalid report: award masterId must be > 0");
+        if (a.grantedRarity < 1 || a.grantedRarity > 3)
+            o.refusals.push_back("invalid report: grantedRarity must be 1..3");
+        if (a.level < 1)
+            o.refusals.push_back("invalid report: level must be >= 1");
+        if (a.lbLevel < 0 || a.lbLevel > 1)
+            o.refusals.push_back("invalid report: lbLevel must be 0..1");
+    }
+    if (report.provenance.empty())
+        o.refusals.push_back("invalid report: provenance must be labelled");
+    if (report.effectPatternId < 0)
+        o.refusals.push_back("invalid report: effectPatternId must be >= 0");
+
+    // 4. newIds consistency: the unique awarded master ids NOT among the pre-pull roster's master ids.
+    std::set<int> preMasters;
+    for (const auto& row : roster->value.GetArray())
+    {
+        if (!row.IsObject())
+            continue;
+        int mid = 0;
+        if (rowMasterId(row, mid))
+            preMasters.insert(mid);
+    }
+    {
+        std::set<int> expectedSet;
+        for (const auto& a : report.awards)
+            if (preMasters.find(a.masterId) == preMasters.end())
+                expectedSet.insert(a.masterId);
+        const std::set<int> gotSet(report.newIds.begin(), report.newIds.end());
+        // Set equality BOTH ways: no duplicates, nothing missing, nothing unexpected.
+        const bool matches = gotSet.size() == report.newIds.size() && gotSet == expectedSet;
+        if (!matches)
+            o.refusals.push_back("newIds do not match the pre-pull roster");
+    }
+
+    // 5. Box limit (the client's single rule: DefineMst UNIT_GACHA_LIMIT against the roster count).
+    if (static_cast<long long>(roster->value.Size()) + report.draws > kGachaUnitBoxLimit)
+        o.refusals.push_back("unit box full (limit " + std::to_string(kGachaUnitBoxLimit) + ")");
+
+    // 6. Cost (contract currency_matrix.md §2.3): the whole cost rule set validates BEFORE anything
+    //    mutates -- entry count, kind, shape, then affordability against the save.
+    const int costKind = report.costKind;
+    const int costItem = report.costItem;
+    if (report.costEntryCount > 1)
+    {
+        o.refusals.push_back("costInfo has " + std::to_string(report.costEntryCount) + " entries (single-entry only)");
+    }
+    const bool kindSupported =
+        costKind == 0 || costKind == 20 || costKind == 23 || costKind == 30 || costKind == 50 || costKind == 51;
+    if (!kindSupported)
+        o.refusals.push_back("unsupported cost kind " + std::to_string(costKind));
+
+    bool costShapeOk = o.refusals.empty();
+    if (costShapeOk && costKind == 0)
+    {
+        if (costItem != 0 || report.costAmount != 0 || report.costEntryCount != 0)
+            o.refusals.push_back("invalid report: free cost requires kind 0 item 0 amount 0 entryCount 0");
+    }
+    else if (costShapeOk)
+    {
+        if (report.costEntryCount != 1)
+            o.refusals.push_back("invalid report: costEntryCount must be 1 for a costed pull");
+        if (report.costAmount < 1)
+            o.refusals.push_back("invalid report: costAmount must be >= 1");
+        const bool itemlessKind = costKind == 30 || costKind == 50 || costKind == 51;
+        if (itemlessKind ? costItem != 0 : costItem <= 0)
+            o.refusals.push_back(std::string("invalid report: costItem must be ") + (itemlessKind ? "0" : "> 0") +
+                                 " for kind " + std::to_string(costKind));
+        costShapeOk = o.refusals.empty();
+    }
+
+    // Affordability -- only once the shape is legal; the held values come from the same document.
+    long long haveFriend = 0, haveLapis = 0, haveGil = 0, haveItem = 0;
+    if (costShapeOk && costKind != 0)
+    {
+        switch (costKind)
+        {
+        case 51:
+            haveFriend = num64(*fpVal);
+            if (haveFriend < report.costAmount)
+                o.refusals.push_back("insufficient friend points: have " + std::to_string(haveFriend) + ", need " +
+                                     std::to_string(report.costAmount));
+            break;
+        case 50:
+        {
+            auto freeIt = currencies->value.FindMember("lapis_free");
+            auto paidIt = currencies->value.FindMember("lapis_paid");
+            if (freeIt == currencies->value.MemberEnd() || !freeIt->value.IsNumber())
+                o.refusals.push_back("no `currencies.lapis_free`");
+            else if (paidIt == currencies->value.MemberEnd() || !paidIt->value.IsNumber())
+                o.refusals.push_back("no `currencies.lapis_paid`");
+            else
+            {
+                haveLapis = num64(freeIt->value) + num64(paidIt->value);  // total = free + paid
+                if (haveLapis < report.costAmount)
+                    o.refusals.push_back("insufficient lapis: have " + std::to_string(haveLapis) + ", need " +
+                                         std::to_string(report.costAmount));
+            }
+            break;
+        }
+        case 30:
+        {
+            auto gilIt = currencies->value.FindMember("gil");
+            if (gilIt == currencies->value.MemberEnd() || !gilIt->value.IsNumber())
+                o.refusals.push_back("no `currencies.gil`");
+            else
+            {
+                haveGil = num64(gilIt->value);
+                if (haveGil < report.costAmount)
+                    o.refusals.push_back("insufficient gil: have " + std::to_string(haveGil) + ", need " +
+                                         std::to_string(report.costAmount));
+            }
+            break;
+        }
+        default:  // 20, 23: the item sum over (item_type, item_id)
+            haveItem = itemSum(doc, costKind, costItem);
+            if (haveItem < report.costAmount)
+                o.refusals.push_back("insufficient item " + std::to_string(costKind) + ":" + std::to_string(costItem) +
+                                     ": have " + std::to_string(haveItem) + ", need " +
+                                     std::to_string(report.costAmount));
+            break;
+        }
+    }
+
+    if (!o.refusals.empty())
+        return out;  // nothing written -- the whole-report rule
+
+    // ---- apply in memory ------------------------------------------------------------------------------------
+    auto& alloc = doc.GetAllocator();
+    // The spend first (in the contract's per-kind order), then the roster mint lines as before.
+    switch (costKind)
+    {
+    case 51:
+    {
+        auto& fp              = currencies->value["friend_point"];
+        const long long after = haveFriend - report.costAmount;
+        fp.SetInt64(after);
+        o.applied.push_back("currencies.friend_point " + std::to_string(haveFriend) + " -> " + std::to_string(after));
+        break;
+    }
+    case 50:
+    {
+        // Free-first (the client's decDia): take from lapis_free until it runs out, then lapis_paid.
+        auto& freeV               = currencies->value["lapis_free"];
+        auto& paidV               = currencies->value["lapis_paid"];
+        const long long freeHave  = num64(freeV);
+        const long long paidHave  = num64(paidV);
+        const long long takeFree  = std::min(freeHave, static_cast<long long>(report.costAmount));
+        const long long afterFree = freeHave - takeFree;
+        const long long afterPaid = paidHave - (static_cast<long long>(report.costAmount) - takeFree);
+        if (afterFree != freeHave)
+        {
+            freeV.SetInt64(afterFree);
+            o.applied.push_back("currencies.lapis_free " + std::to_string(freeHave) + " -> " +
+                                std::to_string(afterFree));
+        }
+        if (afterPaid != paidHave)
+        {
+            paidV.SetInt64(afterPaid);
+            o.applied.push_back("currencies.lapis_paid " + std::to_string(paidHave) + " -> " +
+                                std::to_string(afterPaid));
+        }
+        break;
+    }
+    case 30:
+    {
+        auto& gilV            = currencies->value["gil"];
+        const long long after = haveGil - static_cast<long long>(report.costAmount);  // full int64
+        gilV.SetInt64(after);
+        o.applied.push_back("currencies.gil " + std::to_string(haveGil) + " -> " + std::to_string(after));
+        break;
+    }
+    default:  // 20, 23: decrement the matching inventory.items row, KEEPING it at count 0
+    {
+        rapidjson::Value* row = itemRowFind(doc, costKind, costItem);
+        if (row != nullptr)
+        {
+            long long before = 0;
+            rowNum64(*row, "count", before);
+            const long long after = before - static_cast<long long>(report.costAmount);
+            setNum(*row, "count", after, alloc);
+            o.applied.push_back("inventory.items[" + std::to_string(costKind) + ":" + std::to_string(costItem) + "] " +
+                                std::to_string(before) + " -> " + std::to_string(after));
+        }
+        break;
+    }
+    }
+
+    // The mint base: the max NUMERIC pre-pull instance_id (0 when the roster carries none).
+    long long base = 0;
+    for (const auto& row : roster->value.GetArray())
+    {
+        if (!row.IsObject())
+            continue;
+        long long id = 0;
+        if (rowInstanceId(row, id) && id > base)
+            base = id;
+    }
+
+    for (std::size_t i = 0; i < report.awards.size(); ++i)
+    {
+        const GachaAward& a    = report.awards[i];
+        const long long instId = base + 1 + static_cast<long long>(i);
+        out.assignedInstanceIds.push_back(instId);
+        const std::string instStr   = std::to_string(instId);
+        const std::string masterStr = std::to_string(a.masterId);
+        // Exactly the served roster row's thirteen fields, in the served order.
+        rapidjson::Value row(rapidjson::kObjectType);
+        row.AddMember("instance_id", rapidjson::Value(instStr.c_str(), alloc), alloc);
+        row.AddMember("master_id", rapidjson::Value(masterStr.c_str(), alloc), alloc);
+        row.AddMember("level", a.level, alloc);
+        row.AddMember("exp", 0, alloc);
+        row.AddMember("lb_level", a.lbLevel, alloc);
+        row.AddMember("nv_ex_level", 0, alloc);
+        row.AddMember("favourite", 0, alloc);
+        row.AddMember("mix_trust_point", 0, alloc);
+        row.AddMember("limit_ex_level", 0, alloc);
+        row.AddMember("equipment", rapidjson::Value(rapidjson::kObjectType), alloc);
+        rapidjson::Value mat(rapidjson::kArrayType);
+        for (int k = 0; k < 4; ++k)
+            mat.PushBack(rapidjson::Value("0", alloc), alloc);
+        row.AddMember("materia", mat, alloc);
+        row.AddMember("vision_card", "", alloc);
+        row.AddMember("storage", 0, alloc);
+        roster->value.PushBack(row, alloc);
+        o.applied.push_back("roster += instance " + instStr + " master " + masterStr);
+    }
+
+    o.ok   = true;
+    o.path = path.string();
+    if (!commit)
+    {
+        o.applied.push_back("(dry run: nothing written)");
+        return out;
+    }
+    std::string err;
+    if (!writeAtomic(path, pretty(doc), err))
+    {
+        o.ok = false;
+        out.assignedInstanceIds.clear();
+        o.refusals.push_back(err);
+        return out;
+    }
+    o.backupPath = path.string() + ".bak";
+    return out;
+}
+
+bool readRosterMasterIds(const std::string& slotDir, std::vector<int>& outMasterIds)
+{
+    outMasterIds.clear();
+    const fs::path path    = fs::path(slotDir) / "save.json";
+    bool readOk            = false;
+    const std::string text = readFile(path, readOk);
+    if (!readOk || text.empty())
+        return false;
+    rapidjson::Document doc;
+    doc.Parse(text.c_str(), text.size());
+    if (doc.HasParseError() || !doc.IsObject())
+        return false;
+    auto roster = doc.FindMember("roster");
+    if (roster == doc.MemberEnd() || !roster->value.IsArray())
+        return false;
+    for (const auto& row : roster->value.GetArray())
+    {
+        if (!row.IsObject())
+            continue;
+        int mid = 0;
+        if (rowMasterId(row, mid))
+            outMasterIds.push_back(mid);
+    }
+    return true;
 }
 
 int runEquipAuthorityProbe()

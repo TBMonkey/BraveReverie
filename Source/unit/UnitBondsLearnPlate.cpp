@@ -14,9 +14,7 @@ UiScene* UnitBondsLearnPlate::create(const LearnedAbility& learned,
                                      layout::LayoutPoint topLeft,
                                      layout::LayoutFrame parentFrame)
 {
-    const std::string layout = res::path(
-        "cpk_extract/common_lang/resources/Ver172_resources_common_tutorial/layout/unit/"
-        "layout_unit_bonds_master.csv");
+    const std::string layout = res::path("layout/unit/layout_unit_bonds_master.csv");
     UiLayoutConfig cfg;
     cfg.tag         = "UNIT_BONDS_LEARN";
     cfg.fontPath    = ClientText::defaultFontPath();

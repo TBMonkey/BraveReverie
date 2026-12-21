@@ -51,7 +51,7 @@ const std::string& beastArt()
 }
 const std::string& friendArt()
 {
-    static const std::string dir = res::dir("cpk_extract/en/resources/Ver162_resources_tutorial/image/ui/friend") + "/";
+    static const std::string dir = res::dir("ui/friend") + "/";
     return dir;
 }
 const std::string& dictArt()
@@ -67,8 +67,7 @@ const std::string& commonApk()
 }
 const std::string& commonEn()
 {
-    static const std::string dir =
-        res::dir("cpk_extract/en/resources/Ver112_resources_pretutorial/image/ui/common") + "/";
+    static const std::string dir = res::dir("ui/en/common") + "/";
     return dir;
 }
 const std::string& unitPlain()

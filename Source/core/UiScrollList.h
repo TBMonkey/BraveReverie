@@ -13,6 +13,7 @@
 #include "core/UiPlacement.h"  // layout:: value types + the single y-flip boundary
 
 #include <string>
+#include <vector>
 
 class UiScrollList
 {
@@ -33,6 +34,8 @@ public:
     bool init(ax::Node* parent, const Spec& spec);
     // Content = rows × rowHeight; the bar only shows when the content exceeds the clip.
     void setRows(int count);
+    // Variable-height rows (mixed banner bands); the caller places each row at its own cumulative top.
+    void setRowHeights(const std::vector<float>& heights);
 
     // Top-origin content node (`LayoutFrame{0.0f}`: layout (x,y) -> local (x,-y)); `placeContentNode` places/adds
     // through it, raw children keep local y-up. It sits at `{0, _clipH + _scrollPx}` in the clip.
@@ -69,8 +72,9 @@ public:
 
 private:
     layout::LayoutFrame _frame{};
-    float _clipH           = 0.0f;
-    float _rowH            = 0.0f;
+    float _clipH = 0.0f;
+    float _rowH  = 0.0f;
+    std::vector<float> _rowHeights;
     float _topInset        = 0.0f;
     float _contentH        = 0.0f;
     float _maxScroll       = 0.0f;

@@ -148,7 +148,22 @@ bool UiScrollList::init(ax::Node* parent, const Spec& spec)
 
 void UiScrollList::setRows(int count)
 {
+    _rowHeights.clear();
     _contentH  = _topInset + static_cast<float>(count) * _rowH;
+    _maxScroll = std::max(0.0f, _contentH - _clipH);
+    _scrollPx  = std::max(0.0f, std::min(_scrollPx, _maxScroll));
+    if (_barLayer != nullptr)
+        _barLayer->setVisible(_maxScroll > 0.0f);
+    apply();
+}
+
+void UiScrollList::setRowHeights(const std::vector<float>& heights)
+{
+    _rowHeights = heights;
+    float total = 0.0f;
+    for (float h : _rowHeights)
+        total += std::max(0.0f, h);
+    _contentH  = _topInset + total;
     _maxScroll = std::max(0.0f, _contentH - _clipH);
     _scrollPx  = std::max(0.0f, std::min(_scrollPx, _maxScroll));
     if (_barLayer != nullptr)
@@ -250,11 +265,23 @@ bool UiScrollList::inBar(layout::LayoutPoint p) const
 
 int UiScrollList::rowAt(layout::LayoutPoint p) const
 {
-    if (!inClip(p) || _rowH <= 0.0f)
+    if (!inClip(p) || (_rowH <= 0.0f && _rowHeights.empty()))
         return -1;
     const float local = contentPoint(p).y - _topInset;
     if (local < 0.0f)
         return -1;
+    if (!_rowHeights.empty())
+    {
+        float top = 0.0f;
+        for (std::size_t i = 0; i < _rowHeights.size(); ++i)
+        {
+            const float h = std::max(0.0f, _rowHeights[i]);
+            if (local < top + h)
+                return static_cast<int>(i);
+            top += h;
+        }
+        return -1;
+    }
     const int index = static_cast<int>(local / _rowH);
     return index >= 0 ? index : -1;
 }

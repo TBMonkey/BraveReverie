@@ -196,6 +196,9 @@ struct UiLayoutConfig
     // The press's RAW stream, in SCENE-LOCAL y-up (Axmol) -- THE world-rule bridge: every UI/hit/slide path is
     // layout-space; this one callback converts back via toScenePoint (BattleTouch reads y-up). True = DOWN claim.
     std::function<bool(PointerPhase, float, float)> onPointer;
+    // A probe-only label returned by handleTouchAt when the onPointer rule claims the down and no CSV row/button
+    // did (whole-surface gesture rules such as GachaTop's banner rows). Empty = the legacy empty return.
+    std::string pointerRuleLabel;
     // Rows the client builds LATE. `TitleScene` does not build its UI in `initialize()`: `setTitle()` starts
     // the fade, and `updateEvent()` (0x1e5a8b4) runs `loadFiles()` + `setLayout()` -- the builders of the
     // buttons, the labels and both SS5 players -- at gate 0. Built HIDDEN here; the set is derived, not chosen.

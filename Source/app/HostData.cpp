@@ -1841,6 +1841,9 @@ const UnitIndex& unitIndex()
                 u.hasNvShiftClassUp = f[47] != "0" && !f[47].empty();
                 u.classUpKnown      = true;
             }
+            // f[48] = `dispOrder` (`UnitMst+0xe8`, `getDispOrder` 0x1cf9648), the detail header's "No."
+            if (f.size() >= 49)
+                u.dispOrder = std::atoi(f[48].c_str());
             if (f.size() >= 41)
             {
                 std::size_t at = 0;
@@ -1856,6 +1859,14 @@ const UnitIndex& unitIndex()
             out.order.push_back(f[0]);
             out.byId[f[0]] = u;
         }
+        // `getMaxUnitRarityAtMst` 0x1cfd4a8: the client's per-`unitSeries` max of `getRare()` (`setMaxRarity`).
+        std::map<std::string, int> seriesMax;
+        for (const auto& kv : out.byId)
+            if (!kv.second.series.empty())
+                seriesMax[kv.second.series] = std::max(seriesMax[kv.second.series], kv.second.rarity);
+        for (auto& kv : out.byId)
+            if (!kv.second.series.empty())
+                kv.second.seriesMaxRarity = seriesMax[kv.second.series];
         if (out.skippedNonIdRows)
             printf("PROBE: unit_index  = %d row(s) skipped: first field is not a unit id\n", out.skippedNonIdRows);
         return out;

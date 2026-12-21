@@ -53,6 +53,10 @@ class UiSlotHost;  // the client's layer rack (UiSlotHost.h) -- the result page 
 class UiScreen;    // screen-runtime contract (UiScreenRouter.h)
 class UiScreenRouter;
 class UiInputSurface;
+namespace gacha
+{
+struct GachaFlow;  // the wave-5 flow session (gacha/GachaFlow.h); unique_ptr needs only the declaration
+}
 namespace result
 {
 class Flow;  // the result sequence (battle_results/BattleResultFlow.h)
@@ -120,6 +124,9 @@ public:
     // The Units route (home footer_unit): the client enters UnitTopScene (200) Manage Party by the object route.
     void leaveHomeToUnitTop(UiScene* home);
     void returnHomeFromUnitTop();
+    // The Gacha route (home footer_gacha): the client enters GachaEntryScene (706) -> GachaTopScene (700);
+    // the offline entry request/download is a logged STAND-IN and the fixture feeds GachaTopScreen directly.
+    void leaveHomeToGacha(UiScene* home);
     // Switches modes through the router's slot transition (Vortex <-> BattleScreen) rather than replacing
     // the whole scene; `vortex`/`nexus` returns to the selector, `battle` enters BattleScreen.
     void requestSceneMode(const char* mode);
@@ -130,9 +137,19 @@ private:
         Title,
         Home,
         Vortex,
-        UnitTop
+        UnitTop,
+        Gacha,
+        GachaDetail,
+        GachaEffect,
+        GachaUnitGet
     };
     bool routeTo(RouteScreen kind, bool animate, bool showIntro = false, bool startBgm = false);
+    // The wave-5 flow hand-offs (§2h): the session lazy-loads banner row 0 + env; the pull step's
+    // prints live in GachaFlow.cpp, the routing here.
+    gacha::GachaFlow& gachaFlow();
+    void gachaFlowOpenDetail();
+    void gachaFlowOpenConfirm(int gachaId);
+    void gachaFlowPull(int gachaId);
     UiScene* buildHomeInto(UiSlotHost& host, bool startBgm);
     struct RouterScreen;
     struct BattleScreen;
@@ -143,12 +160,21 @@ private:
     // the surface is still alive; the router owns its screens.
     std::unique_ptr<UiInputSurface> _input;
     std::unique_ptr<UiScreenRouter> _router;
+    // The wave-5 gacha flow session (§2h): one session across the gacha routes; routeTo rebuilds
+    // RouterScreen per route, so the session lives here, not on the route.
+    std::unique_ptr<gacha::GachaFlow> _gachaFlow;
+    // The probe's PROBE_TOUCH drive state (GACHA_FLOW §2h): holds across routes, because routeTo rebuilds
+    // RouterScreen and PROBE_TOUCH_AT schedules scripted-flow taps at absolute frames.
+    struct ProbeDrive;
+    std::unique_ptr<ProbeDrive> _probeDrive;
+    ProbeDrive& probeDrive();
     efk::EffectManager* _manager = nullptr;
     efk::EffectEmitter* _emitter = nullptr;
     // The A/B pair's other arm: `PROBE_FX_IMPL=bishamon` plays the SOURCE .bmb with the client's own runtime
     // instead of the converted .efkefc. At most one of the two is non-null.
     BmbEffectEmitter* _bmbEmitter = nullptr;
     int _frames                   = 0;
+    int _capturesTaken            = 0;      // PROBE_CAPTURE_MAX caps the capture COUNT (§2h gate env)
     int _censusEvery              = 0;      // `PROBE_AI_CENSUS_EVERY=<frames>`: re-run the term census as the battle's
     int _censusNext               = 0;      // state changes, so a state-blocked arm is exercised by REAL state
     bool _uiMode                  = false;  // PROBE_MODE=ui: build the UI screen, skip Effekseer
@@ -368,9 +394,10 @@ private:
 };
 
 // ---- the recovered-SE player ----
-// A `PROBE_SE`/`PROBE_SE_DIR` home: the master volume, the `SE:` line, cue 86 `se_system_select_abirity`; the file
-// is `<PROBE_SE_DIR | $FFBE_ROOT/ffbe-audio/apk_se>/<cue>.ogg` (CRI ACB); absence prints "not sourced".
-void playRecoveredSe(const char* surface, const char* cue, const char* chain);
+// `PROBE_SE`/`PROBE_SE_DIR` home; file `<seDir>/<cue>.ogg` (CRI ACB), absence prints "not sourced"; returns
+// the AudioEngine id (INVALID when nothing played) -- `stopRecoveredSe` stops a tracked id (single channel).
+ax::AudioId playRecoveredSe(const char* surface, const char* cue, const char* chain);
+void stopRecoveredSe(ax::AudioId id);
 
 // `MissionBattleManager::touchEndedChild` 0x1afabbc: reserve command 6 plays `se_battle_limitopen_1` (cue 45, the
 // LB gate's id), every other decide `se_battle_decide_1` (cue 42). The host's tile tap and `PROBE_ISSUE` are the

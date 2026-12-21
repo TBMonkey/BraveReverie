@@ -48,6 +48,9 @@ std::string BattleDamageDisplay::fontPath(int fontId)
         return std::string(kFontDir) + "common_num14.fnt";
     case 18:  // `font/common_num18_outline_widthreduction`
         return std::string(kFontDir) + "common_num18_outline_widthreduction.fnt";
+    case 47:  // `font/common_num18_outline` -- GachaTopScene::setListLayout 0x2120184's banner cost count
+              // (`createBitmapLabelEx` w0=0x2f, anchor ANCHOR_MIDDLE, layer 50, cap 999999)
+        return std::string(kFontDir) + "common_num18_outline.fnt";
     case 29:  // `font/battle_unit_num14`
         return std::string(kFontDir) + "battle_unit_num14.fnt";
     case 30:  // `font/battle_unit_num18`

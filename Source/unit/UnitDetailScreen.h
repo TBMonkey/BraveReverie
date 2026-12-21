@@ -4,7 +4,7 @@
 // the route's deferred open/close in MainScene.cpp's RouterScreen. The STATUS composition is ONE canonical
 // builder (`buildUnitDetailPage`) that PROBE_MODE=unitdetail also calls -- one artifact, two consumers.
 // Not modelled: the Equip view, the four sections below the status block, the unit paging arrows, the
-// favorite/library routes, the Status<->Detail switch action -- each prints deferred where it would fire.
+// library route, the Status<->Detail switch action -- each prints deferred where it would fire.
 
 #pragma once
 
@@ -51,8 +51,10 @@ public:
     UiScene* ui() const { return _ui; }
 
 private:
+    void commitFavoriteChange();
     UiScene* _ui = nullptr;
     UnitView _view;
-    int _slot   = -1;
-    int _deckNo = -1;
+    int _slot             = -1;
+    int _deckNo           = -1;
+    int _favoriteSnapshot = 0;
 };

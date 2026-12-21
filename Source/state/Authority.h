@@ -56,6 +56,59 @@ struct EquipItemCommand
  *  and ranges, clear the wearer's slot first (the wrapper's steal), write the slot, commit atomically. */
 Outcome applyEquipChange(const std::string& slotDir, const EquipItemCommand& cmd, bool commit);
 
+/** One unit's favorite flag, the only state `UnitFavoriteRequest` carries (`R8U3uD1i` set/clear). */
+struct UnitFavoriteCommand
+{
+    long long instanceId = 0;
+    int favorite         = 0;  // 0 = clear, 1 = set
+};
+
+/** Apply a favorite change to the slot's roster row (`roster[].favourite`), commit atomically. */
+Outcome applyUnitFavorite(const std::string& slotDir, const UnitFavoriteCommand& cmd, bool commit);
+
+// ---- gacha pull (contract gacha_pull.md section 3; signatures LOCKED) ----------------------------------
+
+/** One awarded unit, as the pull report proposes it. */
+struct GachaAward
+{
+    int masterId      = 0;
+    int grantedRarity = 0;  // 1..3 (banner-1 pool tier)
+    int level         = 1;  // decided level (1 for a fresh unit)
+    int lbLevel       = 0;  // proposed roster default: 1 when the unit carries a limit burst, else 0
+};
+
+/** The pull report: the content layer rolls, the authority decides (the mission-report shape, mirrored). */
+struct GachaPullReport
+{
+    int gachaId        = 0;
+    int detailId       = 0;
+    int costKind       = 0;          // 0 free; 20/23 item; 30 gil; 50 lapis; 51 friend point (currency_matrix.md §1)
+    int costItem       = 0;          // item id for kinds 20/23, 0 for 30/50/51
+    int costAmount     = 0;          // the cost's amount (banner 1: 200)
+    int costEntryCount = 1;          // costInfo entry count: 1 = the single-entry host accepts, 0 = free
+    int draws          = 0;          // 1
+    std::vector<GachaAward> awards;  // size == draws, draw order
+    std::vector<int> newIds;         // awarded masterIds absent from the pre-pull roster
+    int effectPatternId = 0;
+    std::string provenance;  // labelled ("authored")
+};
+
+/** What the authority did with a pull report: the standard Outcome, plus the instance ids it minted. */
+struct GachaPullOutcome
+{
+    Outcome outcome;
+    std::vector<long long> assignedInstanceIds;  // one per award in order (filled when outcome.ok)
+};
+
+inline constexpr int kGachaUnitBoxLimit = 10000;  // F_DEFINE_MST UNIT_GACHA_LIMIT (shipped, YjIUDJ97=10000)
+
+/** Apply a gacha pull report to the slot: spend friend points, mint roster rows, commit atomically.
+ *  Validates everything before touching the document; a refusal writes NOTHING (whole-report rule). */
+GachaPullOutcome applyGachaPull(const std::string& slotDir, const GachaPullReport& report, bool commit);
+
+/** Read-only: the slot's roster master ids in roster order; false when save.json is unreadable. */
+bool readRosterMasterIds(const std::string& slotDir, std::vector<int>& outMasterIds);
+
 /** `PROBE_MODE=authority`: apply `PROBE_AUTHORITY_SPEC` to `PROBE_AUTHORITY_SAVE`; returns the exit code. */
 int runAuthorityProbe();
 

@@ -50,3 +50,6 @@ UiScene* makeLegacySubHeader(const char* tag,
                              const std::string& title,
                              float yOffset,
                              const char* plateFrame = nullptr);
+
+// Register the EN overlay's legacy Back frame and alias the JP base frame name to it.
+bool applyLegacyBackFrameAlias(UiLayoutConfig& cfg);

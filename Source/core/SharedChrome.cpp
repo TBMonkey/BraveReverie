@@ -61,6 +61,14 @@ bool ensureLegacyBackFrame()
 }
 }  // namespace
 
+bool applyLegacyBackFrameAlias(UiLayoutConfig& cfg)
+{
+    if (!ensureLegacyBackFrame())
+        return false;
+    cfg.frameAliases["middlebutton_label_return.png"] = "vortex_back_en.png";
+    return true;
+}
+
 // The shared `common` UI art directory. One literal for every use: the retired-namespace counter may only fall, so a
 // new content read arrives by sharing a name, not by adding one.
 static const char kCommonUi[] = "cpk_extract/apk/common/image/ui/common";
@@ -206,8 +214,7 @@ ax::Node* makeCommonGround(const ax::Vec2& win)
 {
     // `setBaseLayer` 0x1e8596c's default ground: 640x1136, centred, with the faint 6-px lattice baked in.
     // (`common_bg.png`, 640x1385, is a per-layout plate for five scenes -- not this.)
-    auto* bg = ax::Sprite::create(
-        res::path("cpk_extract/en/resources/Ver112_resources_pretutorial/image/ui/common/common_bg-2.png"));
+    auto* bg = ax::Sprite::create(res::path("ui/en/common/common_bg-2.png"));
     if (bg == nullptr || bg->getContentSize().width <= 0 || bg->getContentSize().height <= 0)
     {
         logx::emit(logx::Cat::Content, logx::Level::Error, "content.missing",
@@ -274,8 +281,7 @@ UiScene* makeLegacySubHeader(const char* tag, const std::string& title, float yO
         // `setMapSubHeader`'s plate. NOTE the frame may live in ANY loaded atlas: `advent_pagetitle.png` is
         // `quest_ext3.plist`'s (en/Ver162 tier) RED advent plate, which the mission screen must NOT take.
         cfg.frameAliases["pagetitlebg.png"] = plateFrame;
-    if (ensureLegacyBackFrame())
-        cfg.frameAliases["middlebutton_label_return.png"] = "vortex_back_en.png";
+    applyLegacyBackFrameAlias(cfg);
     cfg.fontPath                  = ClientText::defaultFontPath();
     cfg.hidden                    = {"header_offset", "smple_640x1136", "sub_header_logo", "sub_header_result_label",
                                      "sub_header_dvtimer"};

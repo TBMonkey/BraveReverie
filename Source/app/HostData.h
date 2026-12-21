@@ -382,6 +382,17 @@ struct PlayerState
     {
         return listRow("UserUnitInfo", instanceId);
     }
+    // The client-side mirror of the favorite reply (`UserFavoriteInfoList::applyFavorite` 0x190f154):
+    // updates this session's row value so a rebuilt screen reads it without a re-projection.
+    void setUnitFavorite(long long instanceId, bool favorite)
+    {
+        auto c = listRows.find("UserUnitInfo");
+        if (c == listRows.end())
+            return;
+        auto it = c->second.find(instanceId);
+        if (it != c->second.end())
+            it->second["favorite"] = favorite ? "1" : "0";
+    }
 
     std::string str(const std::string& cls, const std::string& k, const std::string& dflt = std::string()) const
     {

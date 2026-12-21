@@ -91,6 +91,14 @@ struct UnitIdentity
     std::string nameEn;
     std::string nameJp;
     std::string series;
+    // `UnitMst::getDispOrder()` 0x1cf9648 = `ldr w0,[x0,#0xe8]` (token `Z0EN6jSh`), the detail
+    // header's "No." digits (`setSubHeaderUi` 0x25c3164 executes `IntToString(*(int*)(UnitMst+0xe8))`).
+    // NOT the unit id and not an acquisition order: Rain 2* = 1, Rain 6* (100000106) = 383.
+    int dispOrder = 0;
+    // Max `rare` over every `UnitMst` row sharing this unit's `unitSeries` (`UnitMst+0xec`):
+    // `UnitMstList::getMaxUnitRarityAtMst` 0x1cfd4a8 -> `getMaxUnitRarityAtSeriesId` 0x1cfd4b0 -> the
+    // map `setMaxRarity` 0x1cfd1e8 keeps. The detail header hides stars past this count on a non-NV unit.
+    int seriesMaxRarity = 0;
     // The game title (`UnitMst+0x134`, token `taQ69cIx`; 11001 = FFBE): user-filter arm 15's ladder.
     int gameTitleId = 0;
     std::string assetDir;  // DISCOVERED from `unit_cgg_<id>.csv`, never tabulated

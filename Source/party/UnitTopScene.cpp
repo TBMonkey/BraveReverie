@@ -368,12 +368,14 @@ void UnitTopScreen::build(UiSlotHost& host)
             // A filled slot pushes the unit menu (onSelectedUnit 0x26e89d8); an empty one keeps the picker
             // message -- the picker scene is not built this pass.
             if (full && onOpenUnitMenu && _page != nullptr)
+            {
                 if (const auto s = _page->resolveRowRect("mission_start_unit_stand", {}); s.has_value())
                     onOpenUnitMenu(i, _slots[i].view, _slots[i].leader,
                                    layout::LayoutRect{s->x + static_cast<float>(i) * kSlotPitch, s->y, s->w, s->h});
                 else
                     printf("UNITTOP: slot %d tapped (%s) - submenu/picker not built this pass\n", i,
                            full ? "filled" : "EMPTY");
+            }
         }
         else if (row.rfind("btn_unit_", 0) == 0)
         {
