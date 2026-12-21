@@ -126,6 +126,16 @@ static void setSceneInputRecursive(ax::Node* root, bool on)
         setSceneInputRecursive(child, on);
 }
 
+// Above the constructor, not down with the adapters: MSVC instantiates member destructors at the ctor's
+// first reference, so the unique_ptr must see ProbeDrive complete there (C2027/C2338 on windows).
+struct MainScene::ProbeDrive
+{
+    std::vector<layout::LayoutPoint> seq;
+    std::vector<int> at;  // PROBE_TOUCH_AT frames; empty = 12 + 2*i
+    int idx     = -1;
+    bool parsed = false;
+};
+
 // Defined out-of-line: `_battleActors` is a `std::unique_ptr` to a type the header only forward-declares, so
 // this is the one TU that sees the complete type.
 MainScene::MainScene() : _input(std::make_unique<UiInputSurface>(this)), _router(std::make_unique<UiScreenRouter>(this))
@@ -1233,13 +1243,6 @@ static constexpr float kUnitMenuCloseDelay = 0.080f;
 
 // ---- the home screen's one builder, OUTSIDE both line guards. `UiScreenRouter` owns the top-level screens;
 // these two adapters keep the existing layout builders while routing Title/Home/Vortex/UnitTop through it.
-struct MainScene::ProbeDrive
-{
-    std::vector<layout::LayoutPoint> seq;
-    std::vector<int> at;  // PROBE_TOUCH_AT frames; empty = 12 + 2*i
-    int idx     = -1;
-    bool parsed = false;
-};
 MainScene::ProbeDrive& MainScene::probeDrive()
 {
     if (_probeDrive == nullptr)
