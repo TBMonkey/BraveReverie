@@ -16,3 +16,11 @@ struct UnitStatusTotals
 /** `unitMenuStatusTotals(v)` -- the full fold: base curve + passive percents + equipment flats/percents in
  *  the client's order; `add[i]` is the client's `getTotalAdd*` delta (limitEx 0 in our states). */
 UnitStatusTotals unitMenuStatusTotals(const UnitView& v);
+
+/** The equipment flat term (`UserUnitInfo::getEquip*` 0x1da93ac family): Σ over owned, master-resolved slots.
+ *  Shared by `unitMenuStatusTotals` and the overlay's `ex` column -- one reader, no drift. */
+long long unitEquipFlatStat(const UnitView& v, int statIndex);
+
+/** `UnitDetailScene::checkEquipStatType` 0x25e5aa0 over the host's data: 2 DHTDH, 0 DH, 1 TDH, 3 TDW,
+ *  4 EQSTATS. The dual-wield category mask's ability side is a named gap (logs when reached). */
+int unitDetailEquipStatType(const UnitView& v);

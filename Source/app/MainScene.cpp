@@ -65,6 +65,7 @@
 #include "UnitView.h"          // the instance view (master + the player's own row)
 #include "UnitAbilities.h"     // the learned-skill list (the shipped half of the client's ability builder)
 #include "UnitInfoList.h"      // PROBE_MODE=unitlist: the roster container's fixture
+#include "UnitDetailFold.h"    // PROBE_MODE=unitdetailfold: the overlay fold's selfcheck
 #include "party/PrepState.h"   // the departure page's loadout: the battle's extrinsic inputs
 #include "results/BattleResultFlow.h"
 #include "results/BattleResultPage.h"
@@ -6321,11 +6322,13 @@ bool MainScene::init()
         const int uid = std::atoi(envStr("PROBE_UNIT_ID", "100000315").c_str());
         // The composition is the canonical builder in unit/UnitDetailScreen.cpp -- this probe and the pushed
         // screen share ONE artifact; the env knobs below are probe-only (`PROBE_UNIT_LEVEL` lives in UnitView).
-        const UnitView v = unitView(uid);
+        const long long instance = std::atoll(envStr("PROBE_UNIT_INSTANCE", "0").c_str());
+        const UnitView v         = instance != 0 ? unitView(uid, instance) : unitView(uid);
         UnitDetailPageOptions opts;
         opts.badge                = envStr("PROBE_UNIT_BADGE", "");
         opts.charaScale           = (float)std::atof(envStr("PROBE_CHARA_SCALE", "1.8").c_str());
         opts.action               = envStr("PROBE_UNIT_ACTION", "idle");
+        opts.overlay              = envStr("PROBE_OVERLAY", "closed");
         const UnitDetailPage page = buildUnitDetailPage(v, opts);
         if (page.ui != nullptr)
         {
@@ -6337,6 +6340,20 @@ bool MainScene::init()
         printf("PROBE: begin\nPROBE: mode        = unitdetail\n");
         fflush(stdout);
         scheduleUpdate();
+        return true;
+    }
+
+    // ---- PROBE_MODE=unitdetailfold: the overlay fold's pure-logic selfcheck (Stage 4) ----
+    // Runs and exits -- no scene is built; the two acceptance fixtures print line-for-line.
+    if (std::string(mode ? mode : "") == "unitdetailfold")
+    {
+        printf("PROBE: begin\nPROBE: mode        = unitdetailfold\n");
+        const int rc = runUnitDetailFoldSelfCheck();
+        printf("PROBE: unitdetailfold rc=%d\n", rc);
+        fflush(stdout);
+        _director->end();
+        if (rc)
+            std::exit(rc > 0 ? 1 : 0);  // a failing fixture must fail the RUN, not only print
         return true;
     }
 

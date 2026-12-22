@@ -3,8 +3,8 @@
 // animate=1) and pops it with `backScene` 0x25cc81c (playCancelSe + pop); the host mirror is this screen +
 // the route's deferred open/close in MainScene.cpp's RouterScreen. The STATUS composition is ONE canonical
 // builder (`buildUnitDetailPage`) that PROBE_MODE=unitdetail also calls -- one artifact, two consumers.
-// Not modelled: the Equip view, the four sections below the status block, the unit paging arrows, the
-// library route, the Status<->Detail switch action -- each prints deferred where it would fire.
+// The Status<->Detail overlay rides the same builder (unit/UnitDetailOverlay). Not modelled: the Equip view,
+// the four sections below the status block, the unit paging arrows, the library route -- each prints deferred.
 
 #pragma once
 
@@ -15,20 +15,23 @@
 #include <string>
 
 class UiScene;
+class UnitDetailOverlay;
 
 // The page's knobs. The defaults are the client's own; PROBE_MODE=unitdetail overrides from its env.
 struct UnitDetailPageOptions
 {
     std::string tag = "UNITDETAIL";  // the loader's log prefix
     std::string badge;               // "role" | "job" | "both"; "" = follow UNIT_ROLE_TYPE_FLG
-    float charaScale   = 1.8f;       // setUnitAnime 0x25c4980's own constant
-    std::string action = "idle";
+    float charaScale    = 1.8f;      // setUnitAnime 0x25c4980's own constant
+    std::string action  = "idle";
+    std::string overlay = "closed";  // the overlay's initial state: closed | detail | passive
 };
 
 struct UnitDetailPage
 {
-    UiScene* ui = nullptr;  // null = the build failed (logged by the loader)
-    std::string badge;      // the presentation actually drawn
+    UiScene* ui = nullptr;                 // null = the build failed (logged by the loader)
+    std::string badge;                     // the presentation actually drawn
+    UnitDetailOverlay* overlay = nullptr;  // the canonical overlay, attached to `ui` (null on build failure)
 };
 
 // The four-csv Status page: outer family + header + common + status, each in its own local space
@@ -52,7 +55,8 @@ public:
 
 private:
     void commitFavoriteChange();
-    UiScene* _ui = nullptr;
+    UiScene* _ui                = nullptr;
+    UnitDetailOverlay* _overlay = nullptr;
     UnitView _view;
     int _slot             = -1;
     int _deckNo           = -1;

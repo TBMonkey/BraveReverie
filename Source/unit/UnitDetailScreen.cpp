@@ -17,6 +17,7 @@
 #include "core/UiScene.h"
 #include "res/ResourceProvider.h"
 #include "state/Authority.h"
+#include "unit/UnitDetailOverlay.h"
 #include "unit/UnitDisplay.h"
 #include "unit/UnitStatRows.h"
 
@@ -102,12 +103,14 @@ UnitDetailPage buildUnitDetailPage(const UnitView& view, const UnitDetailPageOpt
     // (0x25c4980); the six mini-number rows join so the helper can place its BitmapNumbers off their rects.
     cfg.deferred = {"unit_charastand_large",
                     "unit_raritystar",  // rarity row is an anchor only
-                    "unit_status_up_mini_hp_number",
-                    "unit_status_up_mini_mp_number",
-                    "unit_status_up_mini_attack_number",
-                    "unit_status_up_mini_defense_number",
-                    "unit_status_up_mini_magic_number",
-                    "unit_status_up_mini_mnd_number"};
+                    // the flick-area row is the overlay's flick rule's rect: built hidden (never revealed),
+                    // rect registered -- `hidden` would skip the registration.
+                    "unit_detail_flick_area",
+                    // loadFiles 0x25d5010 anchors both overlay CSVs at this base-layout row (640x1136 y=215);
+                    // built hidden so UnitDetailOverlay can read the same resolution-selected anchor rect.
+                    "unit_detail_equip_resist_offset", "unit_status_up_mini_hp_number", "unit_status_up_mini_mp_number",
+                    "unit_status_up_mini_attack_number", "unit_status_up_mini_defense_number",
+                    "unit_status_up_mini_magic_number", "unit_status_up_mini_mnd_number"};
     cfg.hidden   = {
         // the other state of every toggle (a scaffold shows one state, as on the battle screen)
         "unit_button_return_on",
@@ -162,10 +165,8 @@ UnitDetailPage buildUnitDetailPage(const UnitView& view, const UnitDetailPageOpt
         "unit_detail_resist_offset",
         "unit_detail_leader_skill_offset",
         "unit_detail_bonds_offset",
-        "unit_detail_equip_resist_offset",
         "unit_detail_scrlarea",
         "unit_detail_scrlbar",
-        "unit_detail_flick_area",
         "unit_detail_noequip_confirm_offset",
         "unit_detail_sublimation_tab_offset",
         "unit_detail_category_announce_offset",
@@ -221,12 +222,24 @@ UnitDetailPage buildUnitDetailPage(const UnitView& view, const UnitDetailPageOpt
     // The legacy Back art is JP in common.plist; the EN overlay's frame is aliased over it.
     applyLegacyBackFrameAlias(cfg);
 
-    UiScene* ui = UiScene::create(cfg);
+    // The canonical overlay: ONE builder, two consumers (this page and PROBE_MODE=unitdetail). The flick
+    // rule rides the base page's raw pointer stream, so it is wired before the scene exists.
+    UnitDetailOverlay* overlay = UnitDetailOverlay::create(view, opts.tag);
+    cfg.onPointer = [overlay](PointerPhase phase, float x, float y) { return overlay->onPointer(phase, x, y); };
+    UiScene* ui   = UiScene::create(cfg);
     if (ui == nullptr)
     {
         printf("UNITDETAIL: page build FAILED (layout %s)\n", cfg.csvs[0].c_str());
         return {};
     }
+    overlay->attach(ui, opts.overlay);
+    const auto baseActivate = ui->activateHandler();
+    ui->setOnActivate([overlay, baseActivate](const std::string& row) {
+        if (overlay->handleActivate(row))
+            return;
+        if (baseActivate)
+            baseActivate(row);
+    });
     // setSubHeaderUi 0x25c3164 reads getFavorite (+0x508) into favorite_star_on/off; the SE follows the state.
     if (view.inst.favorite != 0)
         ui->setRowFrame("unit_favorite_off", "favorite_star_on.png");
@@ -392,7 +405,7 @@ UnitDetailPage buildUnitDetailPage(const UnitView& view, const UnitDetailPageOpt
     for (int i = 0; i < 6; ++i)
         printf("UNITDETAIL: %-3s = %lld   add %+lld   base %lld   (tuple %s)\n", kStatNames[i], totals.total[i],
                totals.add[i], static_cast<long long>(statAt(i)), u.stats[i].c_str());
-    return {ui, badge};
+    return {ui, badge, overlay};
 }
 
 UnitDetailScreen::UnitDetailScreen(int slot, UnitView view, int deckNo)
@@ -411,6 +424,7 @@ void UnitDetailScreen::build(UiSlotHost& host)
 
     const UnitDetailPage page = buildUnitDetailPage(_view, {});
     _ui                       = page.ui;
+    _overlay                  = page.overlay;
     if (_ui == nullptr)
     {
         printf("UNITDETAIL: slot %d page build FAILED - the ground stays up\n", _slot);
@@ -423,6 +437,8 @@ void UnitDetailScreen::build(UiSlotHost& host)
     // single header (no legacy plate/back); Return + favorite are wired, the other controls print deferred.
 
     _ui->setOnActivate([this](const std::string& row) {
+        if (_overlay != nullptr && _overlay->handleActivate(row))
+            return;
         if (row == "unit_favorite_off")
         {
             const bool nowOn    = _view.inst.favorite == 0;

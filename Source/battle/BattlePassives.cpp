@@ -453,6 +453,157 @@ int BattleUnitPassiveList::equipAtkUpPer(const std::vector<EquipForPassive>& equ
     return per > 400 ? 400 : per;
 }
 
+int BattleUnitPassiveList::bothHandsStatUpPer(int paramIdx, bool isTdh) const
+{
+    // `getBothHandsStatUpPer` 0x1c188dc: list 10003; skip when `getParam(6)` is 0 (the `type == 1` caller)
+    // or 1 (any other); the value sits at `getParam(paramIdx)`.
+    int total = 0;
+    for (const BattlePassiveParam* p : getList(10003))
+    {
+        const int flag = p->param(6);
+        if (flag == (isTdh ? 0 : 1))
+            continue;
+        total += p->param(paramIdx);
+    }
+    return total;
+}
+
+int BattleUnitPassiveList::dualWieldStatusUpPer(int statEnum) const
+{
+    // `getDualWieldStatusUpPer` 0x1c189d0: statEnum 3..6; list 69's `getParam(0)` must equal token 0x2f43b74;
+    // the value sits at `getParam(1)`.
+    static constexpr int kToken[4] = {1, 2, 4, 3};
+    if (statEnum < 3 || statEnum > 6)
+        return 0;
+    const int token = kToken[statEnum - 3];
+    int total       = 0;
+    for (const BattlePassiveParam* p : getList(69))
+        if (p->param(0) == token)
+            total += p->param(1);
+    return total;
+}
+
+int BattleUnitPassiveList::bothHandsStatupHandPer(int paramIdx,
+                                                  bool cap,
+                                                  const std::vector<EquipForPassive>& equip) const
+{
+    // `getBothHandsStatupPer` 0x1c2b8cc: exist(10003) + EXACTLY one hand (0x1c2b940's XOR), that hand passing
+    // isEnabledBothHands 0x1c66840; rows add when `getParam(6) == 1 || !isTwoHandOnly`; `cap` keeps <= 400.
+    if (!exist(10003))
+        return 0;
+    const EquipForPassive* right = nullptr;
+    const EquipForPassive* left  = nullptr;
+    for (const EquipForPassive& e : equip)
+    {
+        if (e.slot == 1)
+            right = &e;
+        else if (e.slot == 2)
+            left = &e;
+    }
+    if ((right != nullptr) == (left != nullptr))
+        return 0;  // both hands filled or both empty
+    const EquipForPassive* hand = right != nullptr ? right : left;
+    if (!(hand->isWeapon && (hand->isOneHand || hand->twoHandOnly)))
+        return 0;
+    int total = 0;
+    for (const BattlePassiveParam* p : getList(10003))
+        if (p->param(6) == 1 || !hand->twoHandOnly)
+            total += p->param(paramIdx);
+    if (cap && total > 399)
+        total = 400;
+    return total;
+}
+
+int BattleUnitPassiveList::dualWieldStatusupHandPer(int statEnum,
+                                                    bool cap,
+                                                    const std::vector<EquipForPassive>& equip) const
+{
+    // `getDualWieldStatusupPer` 0x1c2bab4, traced: isDualWield gate (exist(0xe); tail unread -- LEAD), list 69
+    // token; paramSize < 3 / empty strParam(2) add `getParam(1)`, else count == sticky hand matches (0x1c2bcf8).
+    if (!exist(0xe))
+        return 0;
+    if (statEnum < 3 || statEnum > 6)
+        return 0;
+    static constexpr int kToken[4] = {1, 2, 4, 3};
+    int rightCate                  = 0;
+    int leftCate                   = 0;
+    for (const EquipForPassive& e : equip)
+    {
+        if (e.slot == 1)
+            rightCate = e.category;
+        else if (e.slot == 2)
+            leftCate = e.category;
+    }
+    const std::vector<const BattlePassiveParam*> rows = getList(69);
+    if (rows.empty())
+        return 0;
+    const int token = kToken[statEnum - 3];
+    int total       = 0;
+    for (const BattlePassiveParam* p : rows)
+    {
+        if (p->param(0) != token)
+            continue;
+        if (static_cast<int>(p->params.size()) < 3 || p->strParam(2).empty())
+        {
+            total += p->param(1);
+            continue;
+        }
+        std::vector<int> cats;
+        for (const std::string& tok : splitOn(p->strParam(2), '&'))
+            cats.push_back(std::atoi(tok.c_str()));  // `CommonUtils::parseIntList(s, "&")`
+        if (cats.empty() || cats[0] == 0)
+        {
+            total += p->param(1);
+            continue;
+        }
+        bool leftMatch = false, rightMatch = false;
+        for (const int c : cats)
+        {
+            if (!leftMatch && c == leftCate)
+                leftMatch = true;
+            if (!rightMatch && c == rightCate)
+                rightMatch = true;
+        }
+        if (static_cast<int>(cats.size()) == (leftMatch ? 1 : 0) + (rightMatch ? 1 : 0))
+            total += p->param(1);
+    }
+    if (cap)
+    {
+        if (total > 399)
+            total = 400;
+        if (total < 0)
+            total = 0;
+    }
+    return total;
+}
+
+int BattleUnitPassiveList::bothHandsAtkUpPer(bool cap, const std::vector<EquipForPassive>& equip) const
+{
+    // `getBothHandsAtkupPer` 0x1c2b870: the isBothHands gate, then list 13 `getBothHandsUpPer(0, cap?400:-1)`.
+    if (!isBothHands(equip))
+        return 0;
+    return bothHandsUpPer(0, equip, cap ? 400 : -1);
+}
+
+int BattleUnitPassiveList::bothHandsIntlUpPer(bool cap, const std::vector<EquipForPassive>& equip) const
+{
+    // `getBothHandsIntlupPer` 0x1c2ba58: the same gate over list 70 `getBothHandsIntlUpPer(0, ...)` 0x1c185c0
+    // -- getBothHandsUpPer's twin: getList(70), isAppliedBothHands gate, min-cap.
+    if (!isBothHands(equip))
+        return 0;
+    int total = 0;
+    for (const BattlePassiveParam* p : getList(70))
+    {
+        if (!isAppliedBothHands(p->param(2), equip))
+            continue;
+        total += p->param(0);
+    }
+    const int capVal = cap ? 400 : -1;
+    if (capVal >= 1 && total > capVal)
+        total = capVal;
+    return total;
+}
+
 int BattleUnitPassiveList::breakDamageUpPer(int category) const
 {
     int total = 0;
@@ -658,6 +809,57 @@ std::vector<EquipForPassive> equipForPassive(const UnitView& v)
         out.push_back(f);
     }
     return out;
+}
+
+int equipOneWeaponStatusUpPer(const BattleUnitPassiveList& passives, const UnitView& v, int statEnum, bool cap)
+{
+    // `getEquipOneWeaponStatusUpPer` 0x1c2bdfc: isEquipOneWeapon 0x1c2cb48 (EXACTLY one hand isWeapon); list 99
+    // token adds `getParam(1) * n`, n = strParam(2)'s `&` cats passing isEquipCategory(cat, 0) 0x1bca638 mode 0.
+    static constexpr int kToken[4] = {1, 2, 4, 3};
+    int weapons                    = 0;
+    for (const UnitEquipSlot& e : v.equip)
+        if ((e.slot == 1 || e.slot == 2) && e.item != nullptr && e.item->isWeapon())
+            ++weapons;
+    if (weapons != 1)
+        return 0;
+    if (statEnum < 3 || statEnum > 6)
+        return 0;
+    const int token = kToken[statEnum - 3];
+    int total       = 0;
+    for (const BattlePassiveParam* p : passives.getList(99))
+    {
+        if (p->param(0) != token)
+            continue;
+        const std::string& csv = p->strParam(2);
+        if (csv.empty())
+            continue;  // parseIntList("") is an EMPTY list: nothing counts, nothing adds
+        int count = 0;
+        for (const std::string& tok : splitOn(csv, '&'))
+        {
+            const int cat = std::atoi(tok.c_str());
+            if (cat == 0)
+            {
+                ++count;
+                continue;
+            }
+            for (const UnitEquipSlot& e : v.equip)
+                if (e.itemId != 0 && e.item != nullptr && e.item->category == cat)
+                {
+                    ++count;
+                    break;
+                }
+        }
+        if (count > 0)
+            total += p->param(1) * count;
+    }
+    if (cap)
+    {
+        if (total > 399)
+            total = 400;
+        if (total < 0)
+            total = 0;
+    }
+    return total;
 }
 
 std::vector<int> setupUnitEquipAbilityList(const UnitView& v, std::set<int>& present, int flags)

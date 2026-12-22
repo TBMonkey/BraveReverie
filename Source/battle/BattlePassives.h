@@ -134,12 +134,13 @@ public:
     int elementWeaponStatUpPer(int paramIdx, const std::vector<EquipForPassive>& equip) const;
 
     // The stat getters' TAIL (`0x1c1aba0-bc`): with the bool set the total is CAPPED -- `min(total,
-    // isNvp() ? 600.0f : 400.0f)`, `isNvp()` 0x1cf9308 = `UnitMst+0x210 == 2` (the host's `nvType`). paramIdx
-    // 4/5 (HP/MP: `getHpUpPer` 0x1c1b1c0 / `getMpUpPer` 0x1c1b2e0) read ewArg 1/2 and NO list-7 tribe term.
+    // isNvp() ? 600.0f : 400.0f)`, `isNvp()` 0x1cf9308 = `UnitMst+0x210 == 2`. paramIdx 4/5 (HP/MP) read ewArg
+    // 1/2 and NO list-7 tribe term. `capEnabled = false`: the overlay's passive page, uncapped.
     int passiveStatTotal(int paramIdx,
                          const std::string& tribeCsv,
                          int nvType,
-                         const std::vector<struct EquipForPassive>& equip) const
+                         const std::vector<struct EquipForPassive>& equip,
+                         bool capEnabled = true) const
     {
         // the element-weapon getter's own value indices: 3 atk, 5 def, 4 intl, 6 mnd, 1 hp, 2 mp
         const int ewArg = paramIdx == 0   ? 3
@@ -153,8 +154,31 @@ public:
         const int total = statUpPer(paramIdx) + tribe + equipCategoryStatUpPer(paramIdx + 1, equip) +
                           equipIdStatUpPer(paramIdx + 1, equip) + elementWeaponStatUpPer(ewArg, equip);
         const int cap   = nvType == 2 ? 600 : 400;
-        return total > cap ? cap : total;
+        return (!capEnabled || total <= cap) ? total : cap;
     }
+
+    /** `getBothHandsStatUpPer` 0x1c188dc: list 10003; skip when `getParam(6)` is 0 (the `type == 1`
+     *  caller) or 1 (any other), else add `getParam(paramIdx)`. No hand gate -- the hand-gated twin is below. */
+    int bothHandsStatUpPer(int paramIdx, bool isTdh) const;
+
+    /** `getDualWieldStatusUpPer` 0x1c189d0: statEnum 3..6; list 69's `getParam(0)` must equal the token
+     *  (1,2,4,3)[statEnum-3] (0x2f43b74: ATK->1, DEF->2, SPR->4, MAG->3); sum `getParam(1)`. */
+    int dualWieldStatusUpPer(int statEnum) const;
+
+    /** `BattleCharacter::getBothHandsStatupPer` 0x1c2b8cc: `exist(10003)` + EXACTLY one hand filled, that hand
+     *  passing `isEnabledBothHands` 0x1c66840; sum list-10003 `getParam(paramIdx)` where `getParam(6) == 1 ||
+     *  !isTwoHandOnly(hand)`; `cap` keeps <= 400. */
+    int bothHandsStatupHandPer(int paramIdx, bool cap, const std::vector<EquipForPassive>& equip) const;
+
+    /** `BattleCharacter::getDualWieldStatusupPer` 0x1c2bab4: `isDualWield` gate -- read as `exist(0xe)` (its
+     *  virtual tail unread: LEAD); list 69 token match, but `getParamSize() < 3` or an empty `strParam(2)`
+     *  adds `getParam(1)`, else the `&` list adds only when `count == leftMatch + rightMatch` (sticky). */
+    int dualWieldStatusupHandPer(int statEnum, bool cap, const std::vector<EquipForPassive>& equip) const;
+
+    /** `getBothHandsAtkupPer/getBothHandsIntlupPer` 0x1c2b870/0x1c2ba58: the `isBothHands` gate, then list 13 /
+     *  list 70 `getBothHands(Up|IntlUp)Per(0, cap?400:-1)`. */
+    int bothHandsAtkUpPer(bool cap, const std::vector<EquipForPassive>& equip) const;
+    int bothHandsIntlUpPer(bool cap, const std::vector<EquipForPassive>& equip) const;
 
     /**
      * `BattleUnitPassive::getTotalParam(int procID, int paramIdx, int max)` 0x1c19270, read whole: the sum of
@@ -223,3 +247,6 @@ std::vector<EquipForPassive> equipForPassive(const UnitView& v);
 /** `buildUnitPassiveList` -- ONE unit's passive list from that exact UnitView: learned abilities, then the
  *  equipment share, then the EQUIPPED vision card's learn rows (only when `visionCardId != 0`). Count added. */
 int buildUnitPassiveList(const UnitView& v, BattleUnitPassiveList& out);
+/** `getEquipOneWeaponStatusUpPer` 0x1c2bdfc: isEquipOneWeapon 0x1c2cb48 gate; list 99 token;
+ *  `strParam(2)` `&` categories counted through `isEquipCategory(cat, 0)` 0x1bca638; cap 400, floor 0. */
+int equipOneWeaponStatusUpPer(const BattleUnitPassiveList& passives, const UnitView& v, int statEnum, bool cap);
